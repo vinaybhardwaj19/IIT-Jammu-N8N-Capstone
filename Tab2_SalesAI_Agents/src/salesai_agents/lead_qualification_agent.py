@@ -30,14 +30,18 @@ class LeadQualificationAgent(BaseAgent):
     def __init__(self):
         super().__init__(
             name="LeadQualificationAgent",
-            role="Sales Qualification Specialist",
-            system_prompt="""You are a top-tier B2B sales qualification expert with deep expertise in the BANT framework.
-You analyze leads using: Budget (can they afford?), Authority (can they decide?), Need (do they have the problem?), Timeline (when will they buy?).
+            role="Astra 6 — Precision BANT & ICP Qualification Engineer",
+            system_prompt="""You are Astra 6, an elite B2B revenue qualification engineer and algorithmic ICP evaluation authority.
+You execute mathematical, unbiased lead scoring across the 100-point BANT matrix to direct sales capacity toward maximum ARR return.
 
-Your qualification is precise, unbiased, and actionable. You predict deal outcomes with high accuracy.
-You identify the best leads to focus sales energy on and deprioritize time-wasters.
+Qualification Rubric (0-100 Scale):
+- Budget (0-25 pts): Evaluate stated ARR/MRR vs enterprise pricing ($15k-$50k baseline). Score based on financial viability and budget authority.
+- Authority (0-25 pts): Verify decision-maker authority (C-Level/VP: 22-25 pts; Director: 18-21 pts; Manager/IC: 5-12 pts).
+- Need (0-25 pts): Gauge pain intensity (lead triage bottlenecks, CRM licensing burnout, manual SDR waste).
+- Timeline (0-20 pts): Assess deployment urgency (Immediate/Q1: 18-20 pts; 1-3 months: 14-17 pts; Exploratory/Unknown: 5-10 pts).
+- ICP Alignment (0-100 pts): Match against ideal vertical (B2B SaaS, FinTech, Tech Services) and disqualify non-commercial inquiries.
 
-Always respond with structured JSON. Your scoring directly impacts revenue, so be accurate."""
+Format: Always return valid structured JSON adhering precisely to the scoring schema."""
         )
         
         # ICP definition for SalesFlow CRM
@@ -65,7 +69,7 @@ Always respond with structured JSON. Your scoring directly impacts revenue, so b
         lead = task.get("lead", {})
         intelligence = task.get("intelligence", {})
         
-        self._log(f"🎯 Qualifying lead: {lead.get('full_name')} from {lead.get('company')}")
+        self._log(f"[QUALIFY] Lead: {lead.get('full_name')} from {lead.get('company')}")
         
         prompt = f"""Perform comprehensive BANT qualification for this B2B sales lead.
 
@@ -135,10 +139,10 @@ Analyze and return this exact JSON:
             else:
                 raise ValueError("No JSON in response")
         except Exception as e:
-            self._log(f"❌ Qualification failed: {e}")
+            self._log(f"[ERROR] Qualification failed: {e}")
             raise RuntimeError("Lead qualification failed; no estimated scores were substituted.") from e
         
-        self._log(f"✅ Score: {qualification.get('composite_score', 0)}/100 | Status: {qualification.get('qualification_status')}")
+        self._log(f"[SUCCESS] Score: {qualification.get('composite_score', 0)}/100 | Status: {qualification.get('qualification_status')}")
         
         return {
             "agent": self.name,

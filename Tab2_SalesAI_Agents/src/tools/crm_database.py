@@ -11,25 +11,52 @@ import os
 import re
 from datetime import datetime
 from typing import Optional, List, Dict
+from contextlib import contextmanager
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'salesai.db')
 
+_last_initialized_path = None
+_db_initialized = False
+
 
 def get_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    """Acquire a thread-safe SQLite connection configured for concurrent WAL throughput."""
+    conn = sqlite3.connect(DB_PATH, timeout=60.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    # SQLite disables FK enforcement per connection unless explicitly enabled.
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=60000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA cache_size=-64000")
     return conn
 
 
-def init_database():
-    """Initialize all tables if they don't exist."""
+@contextmanager
+def db_session():
+    """Context manager for thread-isolated SQLite sessions with automatic commit/rollback."""
+    init_database()
     conn = get_connection()
-    c = conn.cursor()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
-    c.executescript("""
+
+def init_database(force: bool = False):
+    """Initialize all tables if they don't exist (executed once per DB_PATH)."""
+    global _db_initialized, _last_initialized_path
+    curr_path = os.path.abspath(DB_PATH)
+    if not force and _db_initialized and _last_initialized_path == curr_path:
+        return
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+
+        c.executescript("""
         CREATE TABLE IF NOT EXISTS leads (
             lead_id         TEXT PRIMARY KEY,
             full_name       TEXT,
@@ -143,9 +170,12 @@ def init_database():
             decided_at          TEXT,
             FOREIGN KEY(lead_id) REFERENCES leads(lead_id)
         );
-    """)
-    conn.commit()
-    conn.close()
+        """)
+        conn.commit()
+        _db_initialized = True
+        _last_initialized_path = curr_path
+    finally:
+        conn.close()
 
 
 # ── Lead CRUD ─────────────────────────────────────────────────

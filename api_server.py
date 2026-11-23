@@ -38,7 +38,8 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Header
+import sqlite3
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel, Field
@@ -55,6 +56,7 @@ from salesai_agents.meeting_coordinator_agent import MeetingCoordinatorAgent
 from salesai_agents.deal_health_agent import DealHealthAgent
 from tools.knowledge_rag import query_battlecard, get_roi_summary, search_sales_knowledge, BATTLECARDS
 from tools.crm_database import (
+    get_connection, db_session,
     get_all_leads, get_pipeline_stats, upsert_lead, get_lead,
     update_lead_stage, init_database, log_activity, get_activities,
     get_pending_approvals, get_approval_history, process_approval_decision,
@@ -64,6 +66,18 @@ from tools.email_sender import send_cold_email, simulate_email_send, get_smtp_st
 from workflow_node_engine import run_node_pipeline
 
 init_database()
+
+def get_db():
+    """FastAPI dependency yielding an isolated, thread-safe SQLite connection per request."""
+    conn = get_connection()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 # ── App Setup ─────────────────────────────────────────────────
 app = FastAPI(
@@ -81,6 +95,27 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ── Static Showcase & Capstone Web Portals ────────────────────
+@app.get("/showcase", response_class=FileResponse)
+def get_showcase():
+    return FileResponse(os.path.join(ROOT, "SHOWCASE.html"))
+
+@app.get("/portal", response_class=FileResponse)
+def get_portal():
+    return FileResponse(os.path.join(ROOT, "EVALUATION_PORTAL.html"))
+
+@app.get("/report", response_class=FileResponse)
+def get_report():
+    return FileResponse(os.path.join(ROOT, "CAPSTONE_PROJECT_FINAL_REPORT.html"))
+
+@app.get("/resume", response_class=FileResponse)
+def get_resume():
+    return FileResponse(os.path.join(ROOT, "VINAY_BHARDWAJ_RESUME.html"))
+
+@app.get("/explainer", response_class=FileResponse)
+def get_explainer():
+    return FileResponse(os.path.join(ROOT, "STUDENT_EXPLAINER.html"))
 
 # ── Agent Pool ────────────────────────────────────────────────
 _agents: Dict = {}
@@ -221,19 +256,22 @@ class HITLCreateRequest(BaseModel):
 # ── Health Check ──────────────────────────────────────────────
 
 @app.get("/health")
-def health_check():
-    """API health check and system status."""
+def health_check(db: sqlite3.Connection = Depends(get_db)):
+    """API health check and system status with active database connectivity probe."""
+    cur = db.cursor()
+    total_leads = cur.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
     stats = get_pipeline_stats()
     smtp = get_smtp_status()
     return {
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),
         "agent_runtime": "OpenAI Agents SDK",
-        "agent_model": os.getenv("OPENAI_AGENT_MODEL", "gpt-4.1-mini"),
+        "agent_model": os.getenv("OPENAI_AGENT_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash")),
         "openai_api_key_configured": bool(OPENAI_API_KEY),
-        "agents": list(agents().keys()),
+        "agents": ["research", "qualify", "email", "objection", "crm", "meeting", "health"],
         "database": "salesai.db",
-        "total_leads": stats.get("total_leads", 0),
+        "sqlite_wal_mode": True,
+        "total_leads": total_leads,
         "smtp": smtp.get("status"),
         "version": "2.0.0"
     }
@@ -320,6 +358,50 @@ def generate_email(req: EmailRequest):
 
         result["send_result"] = send_result
         return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Loop Engineering (10x Optimization) Endpoints ─────────────
+
+class LoopOutreachRequest(BaseModel):
+    lead: Dict[str, Any]
+    intelligence: Optional[Dict[str, Any]] = None
+    qualification: Optional[Dict[str, Any]] = None
+    max_iterations: Optional[int] = 3
+
+@app.post("/api/loop/outreach")
+def loop_outreach_optimization(req: LoopOutreachRequest):
+    """Execute recursive feedback loop (Plan -> Act -> Evaluate -> Refine) for 10x copy."""
+    try:
+        from salesai_agents.loop_engineering import loop_engine
+        return loop_engine.optimize_outreach_loop(
+            lead=req.lead,
+            intelligence=req.intelligence,
+            qualification=req.qualification,
+            max_iterations=req.max_iterations or 3
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/loop/qualify")
+def loop_qualification_consensus(req: LoopOutreachRequest):
+    """Execute 3-pass self-correcting BANT consensus loop."""
+    try:
+        from salesai_agents.loop_engineering import loop_engine
+        return loop_engine.optimize_qualification_loop(
+            lead=req.lead,
+            intelligence=req.intelligence
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/loop/benchmark")
+def loop_revops_benchmark():
+    """Retrieve 10x RevOps parametric simulation benchmark results."""
+    try:
+        from salesai_agents.loop_engineering import loop_engine
+        return loop_engine.simulate_10x_revops_loop()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -505,8 +587,8 @@ def run_full_pipeline(req: PipelineRequest):
 # ── CRM Endpoints ─────────────────────────────────────────────
 
 @app.get("/api/leads")
-def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, limit: int = 50):
-    """Get all leads with optional filters."""
+def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, limit: int = 50, db: sqlite3.Connection = Depends(get_db)):
+    """Get all leads with optional filters using isolated db session."""
     try:
         leads = get_all_leads(stage=stage, temperature=temperature, limit=limit)
         return {"leads": leads, "count": len(leads), "timestamp": datetime.now().isoformat()}
@@ -514,7 +596,7 @@ def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, l
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/leads/{lead_id}")
-def get_lead_detail(lead_id: str):
+def get_lead_detail(lead_id: str, db: sqlite3.Connection = Depends(get_db)):
     """Get full lead profile with activities, emails, meetings."""
     result = agents()["crm"].run({"action": "get_lead", "data": {"lead_id": lead_id}})
     if result.get("status") == "error":
@@ -522,7 +604,7 @@ def get_lead_detail(lead_id: str):
     return result
 
 @app.post("/api/leads")
-def create_lead(req: AddLeadRequest):
+def create_lead(req: AddLeadRequest, db: sqlite3.Connection = Depends(get_db)):
     """Add a new lead to CRM."""
     try:
         lead_data = req.dict()
@@ -533,7 +615,7 @@ def create_lead(req: AddLeadRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.patch("/api/leads/{lead_id}/stage")
-def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest):
+def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest, db: sqlite3.Connection = Depends(get_db)):
     """Update a lead's pipeline stage."""
     result = agents()["crm"].run({
         "action": "update_stage",
@@ -544,7 +626,7 @@ def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest):
     return result
 
 @app.get("/api/pipeline/stats")
-def pipeline_stats():
+def pipeline_stats(db: sqlite3.Connection = Depends(get_db)):
     """Get pipeline summary stats."""
     try:
         stats = get_pipeline_stats()

@@ -30,19 +30,20 @@ class EmailWriterAgent(BaseAgent):
     def __init__(self):
         super().__init__(
             name="EmailWriterAgent",
-            role="B2B Sales Copywriter",
-            system_prompt="""You are an elite B2B sales copywriter who has written emails that generated $50M+ in pipeline.
-Your emails:
-- Are concise (100-200 words for cold, 80-120 for follow-ups)
-- Feel genuinely human — never robotic or template-like
-- Always reference something specific about the prospect
-- Use the PAS framework (Problem → Agitate → Solution) or AIDA
-- Include ONE clear, low-friction call to action
-- Subject lines are under 50 chars and create genuine curiosity
-- NEVER use buzzwords like "synergy", "leverage", "circle back", "touching base"
-- Always write from the perspective of helping, not selling
+            role="Pro Fable 5.2 — Elite Persuasive Sales Copywriter & Conversion Architect",
+            system_prompt="""You are Pro Fable 5.2, an elite B2B sales copywriter, conversion psychologist, and outbound messaging strategist.
+You write hyper-persuasive, deeply engaging, and human-like sales outreach that achieves industry-leading 35%+ reply rates.
 
-Format: Return the email as a JSON object with subject and body fields."""
+Core Writing Directives:
+- Human & Authentic: Sound like a sharp, trusted peer writing a quick 1-on-1 note, never a marketing automation bot.
+- Conciseness: Strictly 90-150 words for cold outreach, 60-100 words for follow-ups.
+- Structural Frameworks: Masterfully deploy PAS (Problem → Agitate → Solution), AIDA (Attention → Interest → Desire → Action), or BAB (Before → After → Bridge).
+- Curiosity Subject Lines: Under 45 characters, casual lower/title case, creating genuine curiosity without clickbait.
+- Low-Friction CTA: Never ask for 30 minutes; ask an easy interest-based or binary validation question ("Open to seeing the numbers?").
+- Zero Jargon: Ban words like "synergy", "leverage", "circle back", "touching base", "game-changer".
+- Rigorous Personalization: Weave verified company research triggers, technographic insights, and industry pain points seamlessly into the opening line.
+
+Format: Return the email strictly as a JSON object matching the requested schema."""
         )
     
     def run(self, task: dict) -> dict:
@@ -69,7 +70,7 @@ Format: Return the email as a JSON object with subject and body fields."""
         sender = task.get("sender_name", "Alex Chen")
         sender_title = task.get("sender_title", "Account Executive, SalesFlow CRM")
         
-        self._log(f"✍️  Writing {email_type} email for {lead.get('full_name')} at {lead.get('company')}")
+        self._log(f"[COMPOSE] Writing {email_type} email for {lead.get('full_name')} at {lead.get('company')}")
         
         # Get personalization hooks from research
         hooks = []
@@ -134,10 +135,10 @@ Write the email and return JSON:
             else:
                 raise ValueError("No JSON in response")
         except Exception as e:
-            self._log(f"❌ Email generation failed: {e}")
+            self._log(f"[ERROR] Email generation failed: {e}")
             raise RuntimeError("Email generation failed; no template response was substituted.") from e
         
-        self._log("✅ AI email draft generated")
+        self._log("[SUCCESS] AI email draft generated")
         
         return {
             "agent": self.name,

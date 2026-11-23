@@ -15,7 +15,7 @@ import time
 import uuid
 import re
 from datetime import datetime, timedelta
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Tuple, Optional
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents"))
@@ -29,15 +29,125 @@ from tools.email_sender import send_email, get_smtp_config
 from salesai_agents.base import call_ai
 
 WORKFLOWS_DIR = os.path.join(ROOT, "Tab1_SalesFlow_N8N", "workflows")
+INDUSTRY_DIR = os.path.join(ROOT, "industry_level_workflows")
 
 WORKFLOW_FILES = {
-    "WF-01": "01_lead_capture_registration.json",
-    "WF-02": "02_ai_lead_scoring_qualification.json",
-    "WF-03": "03_sales_rep_assignment_crm.json",
-    "WF-04": "04_automated_followup_meeting_scheduler.json",
-    "WF-05": "05_proposal_generation_human_approval.json",
-    "WF-06": "06_sales_dashboard_analytics_report.json",
+    # 6 Core Capstone Workflows
+    "WF-01": os.path.join(WORKFLOWS_DIR, "01_lead_capture_registration.json"),
+    "WF-02": os.path.join(WORKFLOWS_DIR, "02_ai_lead_scoring_qualification.json"),
+    "WF-03": os.path.join(WORKFLOWS_DIR, "03_sales_rep_assignment_crm.json"),
+    "WF-04": os.path.join(WORKFLOWS_DIR, "04_automated_followup_meeting_scheduler.json"),
+    "WF-05": os.path.join(WORKFLOWS_DIR, "05_proposal_generation_human_approval.json"),
+    "WF-06": os.path.join(WORKFLOWS_DIR, "06_sales_dashboard_analytics_report.json"),
+    # 12 Advanced Industry Workflows
+    "WF-IND-01": os.path.join(INDUSTRY_DIR, "01_vapi_conversational_voice_agent.json"),
+    "WF-IND-02": os.path.join(INDUSTRY_DIR, "02_vapi_elevenlabs_neural_voice.json"),
+    "WF-IND-03": os.path.join(INDUSTRY_DIR, "03_whatsapp_ai_customer_support_bot.json"),
+    "WF-IND-04": os.path.join(INDUSTRY_DIR, "04_jarvis_mcp_productivity_agent.json"),
+    "WF-IND-05": os.path.join(INDUSTRY_DIR, "05_talk_to_google_sheets_chatgpt5.json"),
+    "WF-IND-06": os.path.join(INDUSTRY_DIR, "06_community_reddit_telegram_monitor_gemini_groq.json"),
+    "WF-IND-07": os.path.join(INDUSTRY_DIR, "07_n8n_technical_support_forum_bot.json"),
+    "WF-IND-08": os.path.join(INDUSTRY_DIR, "08_veo3_viral_video_generator_tiktok.json"),
+    "WF-IND-09": os.path.join(INDUSTRY_DIR, "09_veo3_blotato_autopost_social_media.json"),
+    "WF-IND-10": os.path.join(INDUSTRY_DIR, "10_veedio_avatar_elevenlabs_gpt4_video_pipeline.json"),
+    "WF-IND-11": os.path.join(INDUSTRY_DIR, "11_fluidx_the_eye_live_camera_ai_analysis.json"),
+    "WF-IND-12": os.path.join(INDUSTRY_DIR, "12_interactive_multi_tool_ai_agent.json"),
 }
+
+# In-memory rate limiter protecting public demo instances
+_RATE_LIMIT_CACHE: Dict[str, List[float]] = {}
+MAX_DEMO_RUNS_PER_HOUR = 3
+RATE_WINDOW_SECONDS = 3600
+
+def check_rate_limit(client_id: str = "default_session", custom_api_key: Optional[str] = None) -> Tuple[bool, str]:
+    """
+    Enforce public rate limiting:
+    - BYOK users with custom Gemini API Key get unlimited throughput.
+    - Public demo users get 3 runs per hour max to protect shared quotas.
+    """
+    if custom_api_key and len(custom_api_key.strip()) >= 10:
+        return True, "Authorized (BYOK Unlimited Mode)"
+    
+    now = time.time()
+    cid = client_id or "default_public_session"
+    timestamps = _RATE_LIMIT_CACHE.get(cid, [])
+    timestamps = [t for t in timestamps if now - t < RATE_WINDOW_SECONDS]
+    _RATE_LIMIT_CACHE[cid] = timestamps
+    
+    if len(timestamps) >= MAX_DEMO_RUNS_PER_HOUR:
+        wait_mins = max(1, int((timestamps[0] + RATE_WINDOW_SECONDS - now) / 60))
+        return False, f"Demo rate limit reached (max {MAX_DEMO_RUNS_PER_HOUR} runs/hour). Add your Gemini API Key in the Settings tab to run unlimited workflows, or retry in {wait_mins} min."
+    
+    timestamps.append(now)
+    _RATE_LIMIT_CACHE[cid] = timestamps
+    rem = MAX_DEMO_RUNS_PER_HOUR - len(timestamps)
+    return True, f"Authorized ({rem} demo run(s) remaining this hour)"
+
+
+def sanitize_lead_input(lead_input: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Defensively sanitize public payloads against SQL injection, XSS tags,
+    and corrupted null bytes while preserving business data fidelity.
+    """
+    clean = {}
+    sql_patterns = re.compile(r"(--|;|\b(DROP|ALTER|TRUNCATE|DELETE|INSERT|UPDATE|UNION|SELECT)\b)", re.IGNORECASE)
+    script_patterns = re.compile(r"<[^>]*script[^>]*>", re.IGNORECASE)
+    
+    for k, v in (lead_input or {}).items():
+        if isinstance(v, str):
+            v_clean = script_patterns.sub("", v)
+            if sql_patterns.search(v_clean) and k in ("full_name", "company", "role", "industry", "email"):
+                v_clean = sql_patterns.sub("[FILTERED]", v_clean)
+            clean[k] = v_clean.strip()
+        else:
+            clean[k] = v
+    return clean
+
+
+def resolve_workflow_file(wf_id: str) -> Tuple[str, str]:
+    """Resolve workflow file path and standard identifier from 18 supported workflows."""
+    wf_id_clean = (wf_id or "WF-01").strip()
+    
+    # Direct match in dictionary
+    if wf_id_clean in WORKFLOW_FILES and os.path.exists(WORKFLOW_FILES[wf_id_clean]):
+        return WORKFLOW_FILES[wf_id_clean], wf_id_clean
+
+    # Match by key substring (e.g. 'WF-01', 'WF-02', 'WF-IND-03')
+    for key, path in WORKFLOW_FILES.items():
+        if key.lower() in wf_id_clean.lower() or os.path.basename(path).lower() in wf_id_clean.lower():
+            if os.path.exists(path):
+                return path, key
+
+    # Match by natural keywords
+    keyword_map = {
+        "vapi voice": "WF-IND-01",
+        "elevenlabs": "WF-IND-02",
+        "whatsapp": "WF-IND-03",
+        "jarvis": "WF-IND-04",
+        "sheets": "WF-IND-05",
+        "reddit": "WF-IND-06",
+        "telegram": "WF-IND-06",
+        "forum": "WF-IND-07",
+        "blotato": "WF-IND-09",
+        "veo3": "WF-IND-08",
+        "veedio": "WF-IND-10",
+        "fluidx": "WF-IND-11",
+        "multi_tool": "WF-IND-12",
+        "capture": "WF-01",
+        "scoring": "WF-02",
+        "bant": "WF-02",
+        "routing": "WF-03",
+        "cadence": "WF-04",
+        "followup": "WF-04",
+        "proposal": "WF-05",
+        "analytics": "WF-06",
+    }
+    for kw, key in keyword_map.items():
+        if kw in wf_id_clean.lower():
+            return WORKFLOW_FILES[key], key
+
+    # Default fallback to WF-01
+    return WORKFLOW_FILES["WF-01"], "WF-01"
 
 AVAILABLE_REPS = [
     {"name": "Sarah Jenkins", "role": "Senior Enterprise AE", "specialty": "Enterprise SaaS", "capacity": "Available"},
@@ -86,20 +196,32 @@ def run_node_pipeline(
     wf_id: str,
     lead_input: Dict[str, Any],
     is_live_webhook: bool = False,
-    send_live_smtp: bool = True
+    send_live_smtp: bool = True,
+    session_config: Optional[Dict[str, Any]] = None,
+    client_id: str = "public_session"
 ) -> Dict[str, Any]:
     """
-    Execute every node of the specified workflow in sequence.
-    Returns complete step-by-step node execution telemetry.
+    Execute every node of the specified workflow in sequence across all 18 n8n workflows.
+    Returns complete step-by-step node execution telemetry, enforcing rate limits and BYOK.
     """
-    wf_file = WORKFLOW_FILES.get(wf_id, WORKFLOW_FILES["WF-01"])
-    wf_path = os.path.join(WORKFLOWS_DIR, wf_file)
+    custom_key = session_config.get("api_key") if session_config else None
+    
+    # 1. Enforce rate limiting for unauthenticated public demo users
+    allowed, rate_msg = check_rate_limit(client_id=client_id, custom_api_key=custom_key)
+    if not allowed:
+        raise RuntimeError(rate_msg)
+    
+    # 2. Defensively sanitize public input payloads against SQLi and XSS
+    lead_input = sanitize_lead_input(lead_input)
+    
+    # 3. Resolve workflow path across core 6 and advanced 12 industry workflows
+    wf_path, resolved_wf_id = resolve_workflow_file(wf_id)
     
     with open(wf_path, "r", encoding="utf-8") as f:
         wf_spec = json.load(f)
     
     nodes = wf_spec.get("nodes", [])
-    wf_name = wf_spec.get("name", wf_id)
+    wf_name = wf_spec.get("name", resolved_wf_id)
     
     start_total_time = time.perf_counter()
     trace: List[Dict[str, Any]] = []
@@ -298,7 +420,7 @@ def run_node_pipeline(
             prompt = f"Evaluate B2B sales lead for {state['company']}: Role: {state['role']}, Budget: {state['budget']}, Notes: {state['notes']}"
             system = "You are an autonomous AI SDR engine scoring lead fit, BANT metrics, and intent."
             try:
-                ai_text = call_ai(prompt, system=system, temperature=0.2)
+                ai_text = call_ai(prompt, system=system, temperature=0.2, api_key=custom_key)
             except Exception:
                 ai_text = ""
                 
@@ -420,7 +542,7 @@ def run_node_pipeline(
             "step": idx,
             "node_name": n_name,
             "node_type": n_type.split(".")[-1],
-            "status": "✅ " + status,
+            "status": status,
             "latency_ms": n_elapsed,
             "detail": detail_msg,
             "input": node_input,
@@ -431,7 +553,7 @@ def run_node_pipeline(
 
     # Build human-readable Markdown log
     md_lines = [
-        f"### ⚡ {wf_id}: {wf_name} — Live Execution Trace",
+        f"### {wf_id}: {wf_name} — Live Execution Trace",
         f"**Mode:** `{'LIVE WEBHOOK & DATABASE MUTATION' if is_live_webhook else 'FULL DETERMINISTIC IN-MEMORY & CRM MUTATION'}` · **Total Nodes Executed:** `{len(trace)}/{len(nodes)}` · **Latency:** `{total_elapsed_ms}ms`",
         "",
         "| # | Node Name | Type | Status | Latency | Execution Summary |",
@@ -462,7 +584,7 @@ def run_node_pipeline(
         "node_trace": trace
     }
 
-    summary = f"🟢 **ALL {len(trace)} NODES EXECUTED SUCCESSFULLY ({total_elapsed_ms}ms)**: Pipeline for **{state['full_name']} @ {state['company']}** completed with zero errors. SQLite CRM & activities updated."
+    summary = f"[SUCCESS] LIVE EXECUTION COMPLETED: ALL {len(trace)} NODES EXECUTED SUCCESSFULLY ({total_elapsed_ms}ms) | Lead: {state['full_name']} @ {state['company']} | CRM & activities updated."
 
     return {
         "markdown_trace": full_markdown,

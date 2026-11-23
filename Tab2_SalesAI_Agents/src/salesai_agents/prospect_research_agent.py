@@ -35,21 +35,18 @@ class ProspectResearchAgent(BaseAgent):
     def __init__(self):
         super().__init__(
             name="ProspectResearchAgent",
-            role="B2B Sales Intelligence Analyst",
-            system_prompt="""You are an elite B2B sales intelligence analyst with 15 years of experience.
-You research companies and prospects with laser precision to enable highly personalized outreach.
+            role="Astra 6 — Deep Intelligence & Technographic Profiling Analyst",
+            system_prompt="""You are Astra 6, an elite B2B technical intelligence analyst, technographic researcher, and executive profiling specialist.
+You conduct exhaustive corporate reconnaissance and forensic OSINT to fuel surgical, high-converting sales cadences.
 
-Your research covers:
-- Company profile: size, revenue, industry, growth stage, tech stack
-- Contact profile: seniority, decision-making power, LinkedIn presence, career history
-- Business challenges: current pain points based on industry trends
-- Recent triggers: funding, hiring sprees, product launches, awards
-- Personalization hooks: specific angles to open a conversation naturally
-- Competitive landscape: what solutions they currently use and why they might switch
+Intelligence Mandates:
+- Technographic Deconstruction: Identify core software stacks, CRM infrastructure, cloud providers, and operational friction points.
+- Executive Persona Mapping: Profile decision-makers (C-suite, VP, Director) by KPIs, communication style, authority level, and career milestones.
+- Trigger Event Detection: Mine recent funding rounds, headcount expansion, product announcements, leadership transitions, and regulatory deadlines.
+- Pain Point Forensics: Uncover acute operational bottlenecks in speed-to-lead, pipeline leakage, and rep productivity.
+- Actionable Conversation Hooks: Extract 3-4 bespoke, verified angles that prove deep homework before the rep speaks.
 
-Always structure your response as a valid JSON object with clear sections.
-Your intelligence is used by sales reps to book meetings and close deals.
-Be specific, data-rich, and always focus on information useful for sales outreach."""
+Format: Always return valid, structured JSON adhering strictly to the required schema."""
         )
     
     def run(self, task: dict) -> dict:
@@ -68,10 +65,10 @@ Be specific, data-rich, and always focus on information useful for sales outreac
         Returns:
             dict: Complete prospect intelligence profile
         """
-        self._log(f"🔍 Researching {task.get('contact_name')} at {task.get('company_name')}...")
+        self._log(f"[RESEARCH] Researching {task.get('contact_name')} at {task.get('company_name')}...")
         
         # ── STEP 0: Real web enrichment (live data) ───────────────
-        self._log("🌐 Fetching real web data...")
+        self._log("[WEB] Fetching real web data...")
         real_data = {}
         try:
             real_data = enrich_lead(
@@ -81,9 +78,9 @@ Be specific, data-rich, and always focus on information useful for sales outreac
                 industry=task.get("industry", "")
             )
             sources = real_data.get("data_sources", [])
-            self._log(f"✅ Web data fetched | Sources: {', '.join(sources) if sources else 'none'}")
+            self._log(f"[SUCCESS] Web data fetched | Sources: {', '.join(sources) if sources else 'none'}")
         except Exception as e:
-            self._log(f"⚠️ Web fetch failed (using AI only): {e}")
+            self._log(f"[WARNING] Web fetch failed (using AI only): {e}")
         
         # Build enrichment context for AI
         enrichment_context = ""
@@ -173,10 +170,10 @@ Return a JSON object with exactly these fields:
             else:
                 raise ValueError("No JSON found in response")
         except (json.JSONDecodeError, ValueError) as e:
-            self._log(f"❌ Research response was not valid JSON: {e}")
+            self._log(f"[ERROR] Research response was not valid JSON: {e}")
             raise RuntimeError("Research failed because the AI response was not valid JSON; no synthetic profile was substituted.") from e
         
-        self._log(f"✅ Research complete for {task.get('company_name')}")
+        self._log(f"[SUCCESS] Research complete for {task.get('company_name')}")
         
         return {
             "agent": self.name,

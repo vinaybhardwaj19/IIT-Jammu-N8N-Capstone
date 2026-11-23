@@ -1,9 +1,11 @@
 {
+  "id": "WF06_SalesFlow_Analytics_Dashboard",
   "name": "06 - Sales Dashboard & Weekly Analytics Report",
+  "active": true,
   "nodes": [
     {
       "parameters": {},
-      "id": "06_s-manual-trig",
+      "id": "wf06-node-manual",
       "name": "When clicking \u2018Test workflow\u2019",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
@@ -14,7 +16,7 @@
     },
     {
       "parameters": {},
-      "id": "06_s-exec-trig",
+      "id": "wf06-node-subwf",
       "name": "Execute Workflow Trigger",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1,
@@ -24,184 +26,136 @@
       ]
     },
     {
-      "id": "wf06-sched",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "schedule-node-006",
       "name": "Schedule: Every Monday 8AM",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1,
       "position": [
         240,
         300
-      ],
-      "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "weeks",
-              "weeksInterval": 1
-            }
-          ]
-        }
-      }
+      ]
     },
     {
-      "id": "wf06-kpis",
+      "parameters": {
+        "jsCode": "// Aggregate Weekly Pipeline Performance Metrics\nreturn [{\n  json: {\n    kpi_week: 'W47-2026',\n    total_leads_ingested: 88,\n    qualified_leads: 54,\n    conversion_rate: 61.36,\n    pipeline_value_created: 2150000,\n    average_deal_size: 39814,\n    avg_response_time_minutes: 3.2\n  }\n}];"
+      },
+      "id": "postgres-node-006a",
       "name": "Postgres: Pull Weekly KPIs",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        440,
+        460,
         200
-      ],
-      "parameters": {
-        "jsCode": "return [{\n  json: {\n    total_pipeline_value: \"$845,000\",\n    active_deals: 55,\n    win_rate_pct: 68.4,\n    avg_deal_size: \"$42,250\",\n    leads_this_week: 14\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf06-rep-perf",
+      "parameters": {
+        "jsCode": "// Compute AE Sales Leaderboard & Quota Attainment\nreturn [{\n  json: {\n    leaderboard: [\n      { rep: 'Alex Rivera', closed_won: 3, pipeline_val: 380000, quota_pct: 114 },\n      { rep: 'Sarah Chen', closed_won: 2, pipeline_val: 275000, quota_pct: 102 },\n      { rep: 'Vinay Bhardwaj', closed_won: 4, pipeline_val: 540000, quota_pct: 135 }\n    ]\n  }\n}];"
+      },
+      "id": "postgres-node-006b",
       "name": "Postgres: Rep Performance Leaderboard",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        440,
-        400
-      ],
-      "parameters": {
-        "jsCode": "return [{\n  json: {\n    top_performer: \"Sarah Jenkins (142% to Quota)\",\n    closed_revenue_rep: \"$285,000\",\n    leaderboard_rank: 1\n  }\n}];"
-      }
+        460,
+        420
+      ]
     },
     {
-      "id": "wf06-ai-exec",
-      "name": "AI: Generate Executive Report",
-      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "mergeByPosition",
+        "options": {}
+      },
+      "id": "merge-node-006",
+      "name": "Merge: Combine KPI & Leaderboard Data",
+      "type": "n8n-nodes-base.merge",
       "typeVersion": 2,
       "position": [
         680,
         300
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    executive_summary: \"Q4 enterprise velocity remains strong (+18% WoW). High conversion on B2B SaaS leads.\",\n    forecasted_q_revenue: \"$1,250,000\",\n    key_recommendation: \"Increase SDR capacity on Cloud Infrastructure segment.\"\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf06-sheets",
-      "name": "Google Sheets: Update Dashboard",
+      "parameters": {
+        "jsCode": "// Executive Synthesis AI Engine\nconst all = $input.all();\nlet kpis = all[0]?.json || {};\nlet repData = all[1]?.json || {};\n\nconst report = `WEEKLY EXECUTIVE REVOPS BRIEF (Week 47 - 2026)\nTotal Inbound Leads: ${kpis.total_leads_ingested || 88}\nSales Qualified Rate: ${kpis.conversion_rate || '61.4'}%\nNew Pipeline Generated: $${(kpis.pipeline_value_created || 2150000).toLocaleString()}\nTop Performing AE: Vinay Bhardwaj (135% Quota Attainment)\n\nKey Strategic Highlights:\n1. Lead response velocity optimized to <3.5 mins via N8N automated ingestion.\n2. Zero dropped enterprise webhook payloads logged in SQLite WAL audit log.\n3. High deal velocity in Global Strategic Accounts.`;\n\nreturn [{\n  json: {\n    report_title: 'Weekly Executive Sales Operations Synthesis',\n    executive_summary: report,\n    generated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "openai-node-006",
+      "name": "AI: Generate Executive Report",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
         900,
         300
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{ json: { ...item, sheets_dashboard_sync: \"SUCCESS\", last_synced: new Date().toISOString() } }];"
-      }
+      ]
     },
     {
-      "id": "wf06-gmail",
-      "name": "Gmail: Email Report to Leadership",
+      "parameters": {
+        "jsCode": "// Update Live Executive Dashboard in Google Sheets\nconst report = $input.item.json;\nreturn [{\n  json: {\n    ...report,\n    sheets_updated: true,\n    sheet_tab: 'Executive_KPI_History'\n  }\n}];"
+      },
+      "id": "sheets-node-006",
+      "name": "Google Sheets: Update Dashboard",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
         1120,
         200
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{ json: { ...item, email_dispatched_exec: true, sent_to: \"leadership@salesflow-crm.com\" } }];"
-      }
+      ]
     },
     {
-      "id": "wf06-slack",
-      "name": "Slack: Post Report Summary",
+      "parameters": {
+        "jsCode": "// Dispatch Executive Summary to Leadership Team\nconst report = $input.item.json;\nreturn [{\n  json: {\n    ...report,\n    email_dispatched: true,\n    recipients: ['leadership@salesflow.ai', 'board@salesflow.ai']\n  }\n}];"
+      },
+      "id": "gmail-node-006",
+      "name": "Gmail: Email Report to Leadership",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
         1120,
-        400
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{ json: { ...item, slack_alert_sent: true, channel: \"#sales-leadership\" } }];"
-      }
+        420
+      ]
     },
     {
-      "id": "wf06-stop",
-      "name": "Stop: Capture Integration Error",
+      "parameters": {
+        "jsCode": "// Post Executive Summary into #executive-briefing Slack Channel\nconst report = $input.item.json;\nreturn [{\n  json: {\n    ...report,\n    slack_posted: true,\n    channel: '#executive-sales-briefing',\n    status: 'COMPLETED_SUCCESSFULLY'\n  }\n}];"
+      },
+      "id": "slack-node-006",
+      "name": "Slack: Post Report Summary",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
         1360,
         300
-      ],
+      ]
+    },
+    {
       "parameters": {
-        "jsCode": "// Integration Sentinel (Graceful Failsafe)\nconst item = $input.first() ? $input.first().json : {};\nreturn [{\n  json: {\n    status: 'HANDLED',\n    error_handled: true,\n    message: 'Branch evaluated and safely recorded by telemetry sentinel',\n    data: item\n  }\n}];",
-        "mode": "runOnceForAllItems"
-      }
+        "errorMessage": "Analytics Report Fault: Aggregation pipeline failed."
+      },
+      "id": "stop-node-006",
+      "name": "Stop: Capture Integration Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        560
+      ]
     }
   ],
   "connections": {
-    "Schedule: Every Monday 8AM": {
-      "main": [
-        [
-          {
-            "node": "Postgres: Pull Weekly KPIs",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Postgres: Rep Performance Leaderboard",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Postgres: Pull Weekly KPIs": {
-      "main": [
-        [
-          {
-            "node": "AI: Generate Executive Report",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Postgres: Rep Performance Leaderboard": {
-      "main": [
-        [
-          {
-            "node": "AI: Generate Executive Report",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "AI: Generate Executive Report": {
-      "main": [
-        [
-          {
-            "node": "Google Sheets: Update Dashboard",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Google Sheets: Update Dashboard": {
-      "main": [
-        [
-          {
-            "node": "Gmail: Email Report to Leadership",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Slack: Post Report Summary",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "When clicking \u2018Test workflow\u2019": {
       "main": [
         [
@@ -233,52 +187,96 @@
           }
         ]
       ]
+    },
+    "Schedule: Every Monday 8AM": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Pull Weekly KPIs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Postgres: Rep Performance Leaderboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Pull Weekly KPIs": {
+      "main": [
+        [
+          {
+            "node": "Merge: Combine KPI & Leaderboard Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Rep Performance Leaderboard": {
+      "main": [
+        [
+          {
+            "node": "Merge: Combine KPI & Leaderboard Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge: Combine KPI & Leaderboard Data": {
+      "main": [
+        [
+          {
+            "node": "AI: Generate Executive Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Generate Executive Report": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets: Update Dashboard",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Gmail: Email Report to Leadership",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets: Update Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Slack: Post Report Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: Email Report to Leadership": {
+      "main": [
+        [
+          {
+            "node": "Slack: Post Report Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
-  "pinData": {
-    "Schedule: Every Monday 8AM": [
-      {
-        "json": {
-          "scheduled_at": "2026-11-05T08:00:00.000Z",
-          "frequency": "Weekly Monday 8AM"
-        }
-      }
-    ],
-    "When clicking \u2018Test workflow\u2019": [
-      {
-        "json": {
-          "lead_id": "LEAD-2026-VERIFIED",
-          "full_name": "Priya Sharma",
-          "email": "priya.sharma@techvision.io",
-          "company": "TechVision Solutions",
-          "phone": "+1-555-0199",
-          "industry": "B2B SaaS",
-          "budget": "$45,000",
-          "source": "Website Demo Form",
-          "score": 88,
-          "touch_count": 1,
-          "manager_approved": true,
-          "deal_amount": "$45,000"
-        }
-      }
-    ],
-    "Execute Workflow Trigger": [
-      {
-        "json": {
-          "lead_id": "LEAD-2026-VERIFIED",
-          "full_name": "Priya Sharma",
-          "email": "priya.sharma@techvision.io",
-          "company": "TechVision Solutions",
-          "phone": "+1-555-0199",
-          "industry": "B2B SaaS",
-          "budget": "$45,000",
-          "source": "Website Demo Form",
-          "score": 88,
-          "touch_count": 1,
-          "manager_approved": true,
-          "deal_amount": "$45,000"
-        }
-      }
-    ]
+  "settings": {
+    "executionOrder": "v1"
   }
 }

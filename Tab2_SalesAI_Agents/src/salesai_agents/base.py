@@ -197,15 +197,16 @@ class AIProviderError(RuntimeError):
 # COMPATIBILITY AI CLIENT HELPER
 # ============================================================
 
-def get_ai_client():
-    """Initialize AI client based on configured provider."""
+def get_ai_client(api_key: Optional[str] = None):
+    """Initialize AI client based on configured provider, prioritizing custom session API key."""
+    active_gemini_key = api_key or GEMINI_API_KEY
     if AI_PROVIDER == "gemini":
         try:
             from google import genai
-            client = genai.Client(api_key=GEMINI_API_KEY)
+            client = genai.Client(api_key=active_gemini_key)
             return client, "gemini"
         except ImportError:
-            print("⚠️  google-genai not installed. Falling back to Groq.")
+            print("[WARNING] google-genai not installed. Falling back to Groq.")
             return _get_groq_client()
     else:
         return _get_groq_client()
@@ -217,19 +218,20 @@ def _get_groq_client():
         client = Groq(api_key=GROQ_API_KEY)
         return client, "groq"
     except ImportError:
-        print("❌ Neither google-genai nor groq is installed.")
+        print("[ERROR] Neither google-genai nor groq is installed.")
         print("Run: pip install google-genai groq")
         sys.exit(1)
 
-def call_ai(prompt: str, system: str = "", temperature: float = 0.3) -> str:
-    """Call the configured live provider; fail clearly instead of returning canned text."""
+def call_ai(prompt: str, system: str = "", temperature: float = 0.3, api_key: Optional[str] = None) -> str:
+    """Call the configured live provider; prioritizing session API key when provided."""
     errors = []
+    active_gemini_key = api_key or GEMINI_API_KEY
 
     def use_gemini():
         from google import genai
         from google.genai import types
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        models = [os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), "gemini-flash-latest"]
+        client = genai.Client(api_key=active_gemini_key)
+        models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"), "gemini-2.5-flash", "gemini-flash-latest"]
         failures = []
         for model in dict.fromkeys(models):
             try:
@@ -280,6 +282,31 @@ def call_ai(prompt: str, system: str = "", temperature: float = 0.3) -> str:
             raise RuntimeError("empty response")
         return content
 
+    def check_ollama():
+        ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+        try:
+            r = requests.get(f"{ollama_url}/api/version", timeout=1)
+            return r.status_code == 200
+        except Exception:
+            return False
+
+    def use_ollama():
+        ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+        ollama_model = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
+        messages = ([{"role": "system", "content": system}] if system else [])
+        messages.append({"role": "user", "content": prompt})
+        response = requests.post(
+            f"{ollama_url}/v1/chat/completions",
+            json={"model": ollama_model, "messages": messages, "temperature": temperature},
+            timeout=60,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"Ollama HTTP {response.status_code}: {response.text[:200]}")
+        content = response.json()["choices"][0]["message"].get("content")
+        if not content:
+            raise RuntimeError("Ollama returned empty response")
+        return content
+
     compatible = []
     if OPENAI_API_KEY:
         compatible.append(("openai", OPENAI_API_KEY, "https://api.openai.com/v1", AI_MODEL or "gpt-4o-mini"))
@@ -288,9 +315,12 @@ def call_ai(prompt: str, system: str = "", temperature: float = 0.3) -> str:
     if AI_API_KEY and AI_BASE_URL:
         compatible.append(("custom OpenAI-compatible API", AI_API_KEY, AI_BASE_URL, AI_MODEL))
 
+    ollama_live = check_ollama()
+
     providers = {
         "gemini": (lambda: use_gemini(), bool(GEMINI_API_KEY)),
         "groq": (lambda: use_groq(), bool(GROQ_API_KEY)),
+        "ollama": (lambda: use_ollama(), ollama_live),
     }
     for name, key, url, model in compatible:
         providers[name] = (lambda k=key, u=url, m=model, n=name: use_openai_compatible(k, u, m, n), True)

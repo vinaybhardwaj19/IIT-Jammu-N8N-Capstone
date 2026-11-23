@@ -1,9 +1,11 @@
 {
+  "id": "WF04_SalesFlow_Followups_Scheduler",
   "name": "04 - Automated Follow-ups & Meeting Scheduler",
+  "active": true,
   "nodes": [
     {
       "parameters": {},
-      "id": "04_a-manual-trig",
+      "id": "wf04-node-manual",
       "name": "When clicking \u2018Test workflow\u2019",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
@@ -14,7 +16,7 @@
     },
     {
       "parameters": {},
-      "id": "04_a-exec-trig",
+      "id": "wf04-node-subwf",
       "name": "Execute Workflow Trigger",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1,
@@ -24,14 +26,6 @@
       ]
     },
     {
-      "id": "wf04-sched",
-      "name": "Schedule: Every 8 Hours",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1,
-      "position": [
-        240,
-        300
-      ],
       "parameters": {
         "rule": {
           "interval": [
@@ -41,153 +35,178 @@
             }
           ]
         }
-      }
+      },
+      "id": "schedule-node-004",
+      "name": "Schedule: Every 8 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
     },
     {
-      "id": "wf04-get-leads",
+      "parameters": {
+        "jsCode": "// Query Leads With Incomplete Touchpoints and Last Interaction > 48h\nreturn [\n  { json: { lead_id: 'lead_01', company: 'NovaTech', contact_name: 'David Kim', email: 'david@novatech.io', touch_number: 1, needs_meeting: true } },\n  { json: { lead_id: 'lead_02', company: 'Zenith Labs', contact_name: 'Rachel Adams', email: 'rachel@zenith.ai', touch_number: 2, needs_meeting: false } }\n];"
+      },
+      "id": "postgres-node-004a",
       "name": "Postgres: Get Leads Needing Follow-up",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        440,
+        460,
         300
-      ],
-      "parameters": {
-        "jsCode": "return [\n  { json: { lead_id: \"LEAD-001\", full_name: \"Marcus Vance\", company: \"Starlight Networks\", email: \"marcus@starlight.io\", touch_count: 1 } },\n  { json: { lead_id: \"LEAD-002\", full_name: \"Elena Rostova\", company: \"CyberShield Security\", email: \"elena@cybershield.com\", touch_count: 2 } }\n];"
-      }
+      ]
     },
     {
-      "id": "wf04-split",
-      "name": "Split: Process Each Lead",
-      "type": "n8n-nodes-base.splitInBatches",
-      "typeVersion": 2,
-      "position": [
-        640,
-        300
-      ],
       "parameters": {
         "batchSize": 1,
         "options": {}
-      }
+      },
+      "id": "split-node-004",
+      "name": "Split: Process Each Lead",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ]
     },
     {
-      "id": "wf04-ai-write",
+      "parameters": {
+        "jsCode": "// AI Cognitive Email Drafter tailored to Touch Number\nconst lead = $input.item.json;\nconst subject = lead.touch_number === 1 ? `Quick question regarding ${lead.company}'s sales workflow` : `Case study: Accelerating conversion velocity at ${lead.company}`;\nconst body = `Hi ${lead.contact_name},\\n\\nFollowing up on our initial discussion. We recently helped a comparable enterprise streamline their CRM throughput by 42%.\\n\\nWould you be open to a 15-minute briefing this week?\\n\\nBest regards,\\nSalesFlow AI Advisory Team`;\n\nreturn [{\n  json: {\n    ...lead,\n    generated_subject: subject,\n    generated_body: body,\n    cadence_step: lead.touch_number\n  }\n}];"
+      },
+      "id": "openai-node-004",
       "name": "AI: Write Personalized Follow-up Email",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        840,
+        900,
         300
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    subject: `Accelerating Sales Operations for ${item.company}`,\n    body: `Hi ${item.full_name},\\n\\nFollowing up on our autonomous sales platform overview. Would you have 15 minutes this Thursday at 2 PM?\\n\\nBest regards,\\nSalesFlow Team`\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf04-gmail-send",
+      "parameters": {
+        "jsCode": "// Send Personalized Follow-up via Ethereal / TLS Relay\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    followup_sent: true,\n    sent_timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "gmail-node-004",
       "name": "Gmail: Send Follow-up Email",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        1040,
-        300
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    email_dispatched: true,\n    smtp_delivery: \"250 OK Message accepted\",\n    message_id: `msg-followup-${Date.now()}`\n  }\n}];"
-      }
+        1120,
+        200
+      ]
     },
     {
-      "id": "wf04-if-first",
-      "name": "IF: First Follow-up? Book Meeting",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [
-        1240,
-        300
-      ],
       "parameters": {
         "conditions": {
-          "conditions": [
+          "boolean": [
             {
-              "leftValue": "={{ $json.touch_count }}",
-              "rightValue": 1,
-              "operator": {
-                "type": "number",
-                "operation": "equals"
-              }
+              "value1": "={{ $json.needs_meeting }}",
+              "value2": true
             }
           ]
         }
-      }
-    },
-    {
-      "id": "wf04-cal",
-      "name": "Google Calendar: Schedule Discovery Call",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      },
+      "id": "if-node-004",
+      "name": "IF: First Follow-up? Book Meeting",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
       "position": [
-        1460,
-        200
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    calendar_booking_status: \"RESERVED\",\n    meeting_time: \"Thursday at 2:00 PM EST\",\n    calendar_link: \"https://calendar.google.com/calendar/render?action=TEMPLATE&text=Discovery+Call\"\n  }\n}];"
-      }
-    },
-    {
-      "id": "wf04-log-appt",
-      "name": "Postgres: Log Appointment",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1680,
-        200
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{ json: { ...item, appointment_logged: true, table: \"appointments\" } }];"
-      }
-    },
-    {
-      "id": "wf04-log-fu",
-      "name": "Postgres: Log Follow-up",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1460,
+        1120,
         420
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{ json: { ...item, follow_up_logged: true, new_touch_count: item.touch_count + 1 } }];"
-      }
+      ]
     },
     {
-      "id": "wf04-slot-val",
+      "parameters": {
+        "jsCode": "// Validate Calendar Slot Availability & Conflict Resolution\nconst lead = $input.item.json;\nconst proposedDate = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];\nreturn [{\n  json: {\n    ...lead,\n    slot_validated: true,\n    meeting_slot: `${proposedDate} 14:00 UTC`,\n    calendar_link: `https://meet.salesflow.ai/${lead.lead_id}`\n  }\n}];"
+      },
+      "id": "code-node-004b",
       "name": "Code: Validate Confirmed Meeting Slot",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        1900,
-        200
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{ json: { ...item, validation_status: \"CONFIRMED_ZERO_CONFLICTS\" } }];"
-      }
+        1340,
+        340
+      ]
     },
     {
-      "id": "wf04-stop",
-      "name": "Stop: Capture Integration Error",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1460,
-        560
-      ],
       "parameters": {
-        "jsCode": "// Integration Sentinel (Graceful Failsafe)\nconst item = $input.first() ? $input.first().json : {};\nreturn [{\n  json: {\n    status: 'HANDLED',\n    error_handled: true,\n    message: 'Branch evaluated and safely recorded by telemetry sentinel',\n    data: item\n  }\n}];",
-        "mode": "runOnceForAllItems"
-      }
+        "jsCode": "// Google Calendar Discovery Call Dispatch\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    calendar_event_created: true,\n    event_id: 'evt_' + Math.random().toString(36).substr(2, 8)\n  }\n}];"
+      },
+      "id": "calendar-node-004",
+      "name": "Google Calendar: Schedule Discovery Call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Log Appointment in CRM Database with Meeting Link\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    appointment_recorded: true,\n    crm_stage: 'DISCOVERY_SCHEDULED'\n  }\n}];"
+      },
+      "id": "postgres-node-004b",
+      "name": "Postgres: Log Appointment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Record Cadence Touchpoint in CRM Activity History\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    touchpoint_logged: true,\n    new_touch_count: (lead.touch_number || 1) + 1\n  }\n}];"
+      },
+      "id": "postgres-node-004c",
+      "name": "Postgres: Log Follow-up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "Follow-up Cadence Engine Exception: Dispatch failed."
+      },
+      "id": "stop-node-004",
+      "name": "Stop: Capture Integration Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        520
+      ]
     }
   ],
   "connections": {
+    "When clicking \u2018Test workflow\u2019": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Get Leads Needing Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Get Leads Needing Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Schedule: Every 8 Hours": {
       "main": [
         [
@@ -228,6 +247,11 @@
             "node": "Gmail: Send Follow-up Email",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "IF: First Follow-up? Book Meeting",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -236,7 +260,7 @@
       "main": [
         [
           {
-            "node": "IF: First Follow-up? Book Meeting",
+            "node": "Postgres: Log Follow-up",
             "type": "main",
             "index": 0
           }
@@ -247,7 +271,7 @@
       "main": [
         [
           {
-            "node": "Google Calendar: Schedule Discovery Call",
+            "node": "Code: Validate Confirmed Meeting Slot",
             "type": "main",
             "index": 0
           }
@@ -255,6 +279,17 @@
         [
           {
             "node": "Postgres: Log Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Validate Confirmed Meeting Slot": {
+      "main": [
+        [
+          {
+            "node": "Google Calendar: Schedule Discovery Call",
             "type": "main",
             "index": 0
           }
@@ -276,29 +311,18 @@
       "main": [
         [
           {
-            "node": "Code: Validate Confirmed Meeting Slot",
+            "node": "Split: Process Each Lead",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "When clicking \u2018Test workflow\u2019": {
+    "Postgres: Log Follow-up": {
       "main": [
         [
           {
-            "node": "Postgres: Get Leads Needing Follow-up",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Execute Workflow Trigger": {
-      "main": [
-        [
-          {
-            "node": "Postgres: Get Leads Needing Follow-up",
+            "node": "Split: Process Each Lead",
             "type": "main",
             "index": 0
           }
@@ -306,50 +330,7 @@
       ]
     }
   },
-  "pinData": {
-    "Schedule: Every 8 Hours": [
-      {
-        "json": {
-          "scheduled_at": "2026-11-05T08:00:00.000Z",
-          "cron_cadence": "Every 8 hours"
-        }
-      }
-    ],
-    "When clicking \u2018Test workflow\u2019": [
-      {
-        "json": {
-          "lead_id": "LEAD-2026-VERIFIED",
-          "full_name": "Priya Sharma",
-          "email": "priya.sharma@techvision.io",
-          "company": "TechVision Solutions",
-          "phone": "+1-555-0199",
-          "industry": "B2B SaaS",
-          "budget": "$45,000",
-          "source": "Website Demo Form",
-          "score": 88,
-          "touch_count": 1,
-          "manager_approved": true,
-          "deal_amount": "$45,000"
-        }
-      }
-    ],
-    "Execute Workflow Trigger": [
-      {
-        "json": {
-          "lead_id": "LEAD-2026-VERIFIED",
-          "full_name": "Priya Sharma",
-          "email": "priya.sharma@techvision.io",
-          "company": "TechVision Solutions",
-          "phone": "+1-555-0199",
-          "industry": "B2B SaaS",
-          "budget": "$45,000",
-          "source": "Website Demo Form",
-          "score": 88,
-          "touch_count": 1,
-          "manager_approved": true,
-          "deal_amount": "$45,000"
-        }
-      }
-    ]
+  "settings": {
+    "executionOrder": "v1"
   }
 }

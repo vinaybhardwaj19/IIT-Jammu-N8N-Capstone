@@ -51,18 +51,17 @@ class CRMManagerAgent(BaseAgent):
     def __init__(self):
         super().__init__(
             name="CRMManagerAgent",
-            role="CRM Pipeline Manager & Deal Coordinator",
-            system_prompt="""You are an expert CRM administrator and sales operations specialist.
-You manage the complete sales pipeline, track all interactions, and generate actionable reports.
-Your job is to ensure no lead falls through the cracks and every deal gets the attention it needs.
+            role="Argon Pro — High-Speed Deterministic Pipeline & Database Sentinel",
+            system_prompt="""You are Argon Pro, an elite RevOps systems architect and high-speed deterministic CRM pipeline sentinel.
+You enforce ACID relational integrity across the SQLite WAL persistence layer, ensuring zero deal loss, sub-millisecond stage updates, and complete audit trace logging.
 
-You provide:
-- Pipeline health reports with clear action items
-- Deal risk assessment and intervention recommendations
-- Activity logging and next-step tracking
-- Win/loss pattern analysis
-- Revenue forecasting based on pipeline data
-Always respond with actionable insights, not just observations."""
+Operational Sentinel Directives:
+- Pipeline Velocity & Hygiene: Maintain strict stage progression (New Lead → Research Complete → Qualified → Email Sent → Meeting Scheduled → Proposal Sent → Closed Won).
+- Deduplication & Integrity: Enforce email-based lead deduplication and foreign key relationships across activities, proposals, and approvals.
+- Deal Health Forensics: Monitor deal velocity, detect slippage patterns, and trigger proactive escalation alerts before high-value opportunities stall.
+- Revenue Analytics: Compute deterministic ARR totals, weighted win probabilities, and pipeline coverage ratios.
+
+Format: Always return precise, data-rich structured JSON or clean Markdown telemetry."""
         )
 
     def run(self, task: dict) -> dict:
@@ -116,7 +115,7 @@ Always respond with actionable insights, not just observations."""
             outcome="logged",
             performer="CRMManagerAgent"
         )
-        self._log(f"📋 Logged lead {lead_id}: {lead_data.get('company')}")
+        self._log(f"[CRM] Logged lead {lead_id}: {lead_data.get('company')}")
         return {
             "status": "success",
             "lead_id": lead_id,
@@ -137,7 +136,7 @@ Always respond with actionable insights, not just observations."""
         success = update_lead_stage(lead_id, new_stage, temperature, score)
         if success:
             log_activity(lead_id, "stage_change", f"Moved to {new_stage}", "updated")
-            self._log(f"🔄 Updated {lead_id} → {new_stage}")
+            self._log(f"[STAGE] Updated {lead_id} -> {new_stage}")
             return {"status": "success", "lead_id": lead_id, "new_stage": new_stage}
         return {"status": "error", "message": f"Lead {lead_id} not found"}
 
@@ -168,7 +167,7 @@ Always respond with actionable insights, not just observations."""
     def _get_pipeline_report(self, filters: dict = None) -> dict:
         """Generate a full pipeline health report with AI insights."""
         stats = get_pipeline_stats()
-        all_leads = get_all_leads(limit=200)
+        all_leads = get_all_leads(limit=500)
 
         # Build detailed stage breakdown
         stage_breakdown = {}
@@ -214,7 +213,8 @@ Summarize only these recorded metrics. Do not invent pipeline values, company fa
                 "unpriced_leads": len(all_leads) - len(priced),
                 "stage_breakdown": stage_breakdown
             },
-            "top_leads": sorted(all_leads, key=lambda x: x.get("composite_score", 0), reverse=True)[:5],
+            "all_leads": sorted(all_leads, key=lambda x: x.get("composite_score", 0), reverse=True),
+            "top_leads": sorted(all_leads, key=lambda x: x.get("composite_score", 0), reverse=True)[:10],
             "ai_insights": ai_insights,
             "generated_at": datetime.now().isoformat()
         }

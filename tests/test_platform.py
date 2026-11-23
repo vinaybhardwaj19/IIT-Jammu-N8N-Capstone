@@ -167,17 +167,81 @@ def test_tab1_local_json_simulation():
 
     simulated_nodes = 0
     for wf_id in ("WF-01", "WF-02", "WF-03", "WF-04", "WF-05", "WF-06"):
-        log, j_trace, summary = simulate_n8n_workflow(wf_choice=wf_id, **synthetic_lead)
-        assert "LOCAL_JSON_SIMULATION" in log
+        log, telemetry, summary = simulate_n8n_workflow(wf_choice=wf_id, **synthetic_lead)
+        assert "LOCAL IN-MEMORY ENGINE (ZERO SIDE EFFECTS)" in log
         assert "eval@example.com" in log
-        assert "no external side effects occurred" in summary
+        assert "Sandbox Safe (Zero Side Effects)" in summary
 
-        trace_json = log.split("```json\n", 1)[1].split("\n```", 1)[0]
+        trace_json = telemetry.split("```json\n", 1)[1].split("\n```", 1)[0]
         result = json.loads(trace_json)
         assert result["side_effects"]["n8n_webhook_called"] is False
         simulated_nodes += result["nodes_simulated"]
 
     assert simulated_nodes in (50, 56, 58, 70)
+
+
+def test_n8n_runner_posts_to_workflow_webhook(monkeypatch):
+    """Live runner must call n8n's webhook instead of mutating the local CRM."""
+    from gradio_app import execute_n8n_workflow
+
+    captured = {}
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def read(self, size=-1):
+            return b'{"status":"ok"}'
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    trace, telemetry, summary = execute_n8n_workflow(
+        "WF-01",
+        "— Enter manually —",
+        "Workflow Test",
+        "Example Company",
+        "workflow-test@example.test",
+        "QA Lead",
+        "Software",
+        "$1,000",
+        "Synthetic validation only",
+        session_state={"webhook_url": "http://127.0.0.1:5678/webhook/salesflow"},
+        progress=None,
+    )
+
+    assert captured["url"] == "http://127.0.0.1:5678/webhook/capture-lead"
+    assert captured["payload"]["email"] == "workflow-test@example.test"
+    assert captured["timeout"] == 15
+    assert "HTTP status: **200**" in trace
+    assert '"status": "ok"' in telemetry
+    assert "N8N WEBHOOK RESPONDED" in summary
+
+
+def test_n8n_runner_does_not_webhook_schedule_workflows(monkeypatch):
+    """Scheduled workflows must not be misrepresented as webhook executions."""
+    from gradio_app import execute_n8n_workflow
+
+    def unexpected_request(*args, **kwargs):
+        raise AssertionError("Schedule workflows must not invoke a webhook")
+
+    monkeypatch.setattr("urllib.request.urlopen", unexpected_request)
+    trace, telemetry, summary = execute_n8n_workflow(
+        "WF-04", "— Enter manually —", "", "", "", "", "", "", "", progress=None
+    )
+
+    assert "schedule-triggered" in trace
+    assert telemetry == "{}"
+    assert "SCHEDULE TRIGGER" in summary
 
 
 def test_meeting_coordinator_calendar_invites():

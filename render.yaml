@@ -1,5 +1,5 @@
 # ==============================================================================
-# Render Production Deployment Specification
+# Render Production Deployment Specification (Containerized Web Service)
 # Service: SalesFlow AI — CRM & Sales Automation Platform
 # Course : IIT Jammu Summer School 2026 | Vinay Bhardwaj
 # ==============================================================================
@@ -7,21 +7,21 @@
 services:
   - type: web
     name: salesflow-ai-crm
-    env: python
+    env: docker
+    dockerfilePath: Dockerfile
+    dockerContext: .
     region: oregon
-    plan: free
+    plan: starter
     branch: main
-    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
-    startCommand: python app.py
     healthCheckPath: /health
     autoDeploy: true
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.0
       - key: ENVIRONMENT
         value: production
       - key: PORT
         value: 10000
+      - key: WEB_CONCURRENCY
+        value: "4"
       - key: AI_PROVIDER
         value: gemini
       - key: AI_HIGH_LOAD_FALLBACK
@@ -37,4 +37,3 @@ services:
         value: tChtVBH7cNEXWv2hCh
       - key: SMTP_FROM_NAME
         value: SalesAI SDR | SalesFlow CRM
-

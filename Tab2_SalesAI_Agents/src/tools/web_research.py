@@ -53,6 +53,44 @@ def search_duckduckgo(query: str) -> List[Dict]:
         return []
 
 
+def search_wikipedia(query: str) -> Dict:
+    """Search Wikipedia REST API for verified corporate intelligence (free, high fidelity)."""
+    try:
+        clean = query.strip()
+        headers = {"User-Agent": "SalesFlowAI/1.0 (academic research; contact@salesflow.internal)"}
+        # Direct summary lookup
+        url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote_plus(clean.replace(' ', '_'))}"
+        resp = requests.get(url, headers=headers, timeout=TIMEOUT)
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("extract"):
+                return {
+                    "found": True,
+                    "title": data.get("title", clean),
+                    "summary": data.get("extract", "")[:600],
+                    "url": data.get("content_urls", {}).get("desktop", {}).get("page", ""),
+                    "description": data.get("description", "")
+                }
+        # Fallback search API
+        s_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={quote_plus(clean)}&format=json"
+        s_resp = requests.get(s_url, headers=headers, timeout=TIMEOUT)
+        if s_resp.status_code == 200:
+            hits = s_resp.json().get("query", {}).get("search", [])
+            if hits:
+                top = hits[0]
+                snippet = re.sub(r'<[^>]+>', '', top.get("snippet", ""))
+                return {
+                    "found": True,
+                    "title": top.get("title"),
+                    "summary": snippet[:500],
+                    "url": f"https://en.wikipedia.org/wiki/{quote_plus(top.get('title', '').replace(' ', '_'))}",
+                    "description": ""
+                }
+    except Exception:
+        pass
+    return {"found": False, "title": "", "summary": "", "url": "", "description": ""}
+
+
 def get_company_info_duckduckgo(company_name: str) -> Dict:
     """Get company information from DuckDuckGo."""
     results = search_duckduckgo(f"{company_name} company startup B2B")
@@ -153,21 +191,40 @@ def get_linkedin_signals(company_name: str, person_name: str = "") -> Dict:
 
 
 def get_news_signals(company_name: str) -> List[Dict]:
-    """Get recent news about a company via DuckDuckGo News search."""
+    """Get recent news and industry signals via HackerNews Algolia API + DDG."""
+    news = []
     try:
-        query = f"{company_name} funding OR launch OR partnership OR growth OR hiring 2025 OR 2026"
-        results = search_duckduckgo(query)
-        news = []
-        for r in results[:5]:
-            if r.get("text"):
-                news.append({
-                    "headline": r["text"][:150],
-                    "source": r.get("source", ""),
-                    "relevance": "high" if any(w in r["text"].lower() for w in ["fund", "launch", "partner", "hire", "expand"]) else "medium"
-                })
-        return news
+        hn_url = f"https://hn.algolia.com/api/v1/search?query={quote_plus(company_name)}&tags=story&hitsPerPage=5"
+        resp = requests.get(hn_url, headers=HEADERS, timeout=TIMEOUT)
+        if resp.status_code == 200:
+            hits = resp.json().get("hits", [])
+            for h in hits:
+                title = h.get("title")
+                url = h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
+                if title:
+                    news.append({
+                        "headline": title[:150],
+                        "source": url,
+                        "relevance": "high" if any(w in title.lower() for w in ["fund", "launch", "partner", "hire", "expand", "scale", "raise"]) else "medium"
+                    })
     except Exception:
-        return []
+        pass
+
+    if not news:
+        try:
+            query = f"{company_name} funding OR launch OR partnership OR growth OR hiring 2025 OR 2026"
+            results = search_duckduckgo(query)
+            for r in results[:5]:
+                if r.get("text"):
+                    news.append({
+                        "headline": r["text"][:150],
+                        "source": r.get("source", ""),
+                        "relevance": "high" if any(w in r["text"].lower() for w in ["fund", "launch", "partner", "hire", "expand"]) else "medium"
+                    })
+        except Exception:
+            pass
+
+    return news
 
 
 def enrich_lead(company_name: str, contact_name: str = "", website: str = "", industry: str = "") -> Dict:
@@ -182,7 +239,7 @@ def enrich_lead(company_name: str, contact_name: str = "", website: str = "", in
         "data_sources": []
     }
 
-    # 1. Check website
+    # 1. Check website live
     if website:
         site_data = check_website_live(website)
         enrichment["website_data"] = site_data
@@ -190,10 +247,25 @@ def enrich_lead(company_name: str, contact_name: str = "", website: str = "", in
             enrichment["data_sources"].append("website")
             enrichment["tech_stack_detected"] = site_data.get("tech_signals", [])
 
-    # 2. Company search
+    # 2. Wikipedia lookup (high fidelity verified business profiles)
+    wiki = search_wikipedia(company_name)
     co_info = get_company_info_duckduckgo(company_name)
+    if wiki.get("found"):
+        enrichment["wikipedia_summary"] = wiki
+        enrichment["data_sources"].append("wikipedia")
+        if not co_info.get("found"):
+            co_info = {
+                "company": company_name,
+                "raw_text": f"{wiki['title']}: {wiki['summary']}",
+                "sources": [wiki["url"]],
+                "found": True
+            }
+        else:
+            co_info["raw_text"] = f"{wiki['summary']} | " + co_info["raw_text"]
+            co_info["sources"].append(wiki["url"])
+
     enrichment["company_web_info"] = co_info
-    if co_info.get("found"):
+    if co_info.get("found") and "web_search" not in enrichment["data_sources"]:
         enrichment["data_sources"].append("web_search")
 
     # 3. News signals

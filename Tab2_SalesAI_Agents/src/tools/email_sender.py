@@ -238,14 +238,14 @@ def _wrap_html_template(body: str, subject: str) -> str:
     .content {{ padding:30px; color:#333; line-height:1.7; }}
     .content p {{ margin:0 0 16px; }}
     .footer {{ background:#f9f9f9; padding:15px 30px; border-top:1px solid #eee; font-size:12px; color:#999; }}
-    .cta-button {{ display:inline-block; background:#6366f1; color:white; padding:12px 28px; border-radius:6px; text-decoration:none; font-weight:600; margin:10px 0; }}
-    a {{ color:#6366f1; }}
+    .cta-button {{ display:inline-block; background:#2563eb; color:white; padding:12px 28px; border-radius:6px; text-decoration:none; font-weight:600; margin:10px 0; }}
+    a {{ color:#2563eb; }}
   </style>
 </head>
 <body>
   <div class="wrapper">
     <div class="header">
-      <p class="header-title">🚀 SalesFlow CRM</p>
+      <p class="header-title">SalesFlow CRM</p>
     </div>
     <div class="content">
       {body}
@@ -271,5 +271,5 @@ def get_smtp_status() -> Dict:
         "port": cfg["port"],
         "user": user_masked,
         "from_name": cfg["from_name"],
-        "status": f"✅ Ready to send real emails via {cfg['host']}:{cfg['port']}{viewer}" if cfg["enabled"] else "⚠️ Sandbox mode active: add SMTP credentials to .env for external relay"
+        "status": f"Ready to send real emails via {cfg['host']}:{cfg['port']}{viewer}" if cfg["enabled"] else "Sandbox mode active: add SMTP credentials to .env for external relay"
     }

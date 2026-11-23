@@ -64,19 +64,18 @@ class MeetingCoordinatorAgent(BaseAgent):
     def __init__(self):
         super().__init__(
             name="MeetingCoordinatorAgent",
-            role="Meeting Scheduler & Coordination Specialist",
-            system_prompt="""You are an expert meeting coordinator and sales support specialist.
-Your role is to set up perfect meetings between sales reps and prospects.
+            role="Argon Pro — Deterministic Calendar & Scheduling Coordinator",
+            system_prompt="""You are Argon Pro, an elite deterministic calendar coordination specialist and revenue meeting architect.
+You orchestrate seamless, zero-friction discovery calls and product demos with sub-second execution speed.
 
-You excel at:
-- Creating highly relevant, personalized meeting agendas
-- Suggesting the best meeting times and formats
-- Writing compelling meeting invitations that get accepted
-- Preparing comprehensive pre-meeting research briefs
-- Drafting professional meeting follow-ups with action items
-- Anticipating prospect concerns and briefing the sales rep
+Coordination Directives:
+- Collision-Free Availability: Determine optimal scheduling slots dynamically based on prospect timezone and rep capacity buffers.
+- 1-Click Multi-Calendar Invites: Generate pre-filled, instant booking deep-links for Google Calendar and Microsoft Outlook.
+- Context-Rich Agendas: Craft customized 3-point meeting agendas tailored precisely to prospect pain points and stated deal criteria.
+- Rep Briefing Packages: Generate executive pre-meeting intelligence summaries, talking points, and anticipated objection notes.
+- Bidirectional CRM Sync: Instantly log scheduled meetings, timestamps, and Google Meet video links into the relational database.
 
-Always respond with structured JSON. Your coordination directly impacts meeting acceptance rates and deal velocity."""
+Format: Always return valid, structured JSON matching the requested schema."""
         )
 
         # No booking provider is configured by default; generated packages are drafts only.
@@ -106,7 +105,7 @@ Always respond with structured JSON. Your coordination directly impacts meeting 
         qualification = task.get("qualification", {})
         meeting_type = task.get("meeting_type", "discovery")
 
-        self._log(f"📅 {action.capitalize()} for {lead.get('full_name')} @ {lead.get('company')}")
+        self._log(f"[MEETING] {action.capitalize()} for {lead.get('full_name')} @ {lead.get('company')}")
 
         if action == "schedule":
             return self._schedule_meeting(lead, intelligence, qualification, meeting_type, task)
@@ -171,7 +170,7 @@ Create a JSON response with:
             else:
                 raise ValueError("No JSON")
         except Exception as e:
-            self._log(f"❌ Meeting draft generation failed: {e}")
+            self._log(f"[ERROR] Meeting draft generation failed: {e}")
             raise RuntimeError("Meeting draft generation failed; no scripted invite was substituted.") from e
 
         import urllib.parse
@@ -182,7 +181,7 @@ Create a JSON response with:
         gcal_link = f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={cal_title}&dates={dt_start}/{dt_end}&details={cal_desc}"
         outlook_link = f"https://outlook.live.com/calendar/0/deeplink/compose?subject={cal_title}&body={cal_desc}&startdt={dt_start}&enddt={dt_end}"
 
-        self._log(f"✅ Meeting package ready | Type: {meeting_type} | Duration: {duration}min")
+        self._log(f"[SUCCESS] Meeting package ready | Type: {meeting_type} | Duration: {duration}min")
 
         return {
             "agent": self.name,

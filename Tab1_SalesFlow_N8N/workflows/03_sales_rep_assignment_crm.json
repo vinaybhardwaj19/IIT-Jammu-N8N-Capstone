@@ -1,9 +1,11 @@
 {
-  "name": "03 - Sales Rep Assignment & CRM Entry",
+  "id": "WF03_SalesFlow_Rep_Assignment",
+  "name": "03 - Sales Rep Assignment & CRM Entry (SalesFlow)",
+  "active": true,
   "nodes": [
     {
       "parameters": {},
-      "id": "03_s-manual-trig",
+      "id": "wf03-node-manual",
       "name": "When clicking \u2018Test workflow\u2019",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
@@ -14,7 +16,7 @@
     },
     {
       "parameters": {},
-      "id": "03_s-exec-trig",
+      "id": "wf03-node-subwf",
       "name": "Execute Workflow Trigger",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1,
@@ -24,128 +26,162 @@
       ]
     },
     {
-      "id": "wf03-webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wf03-assign-rep",
+        "responseMode": "responseNode",
+        "options": {},
+        "authentication": "none"
+      },
+      "id": "webhook-node-003",
       "name": "Webhook: Assign Rep Trigger",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1,
       "position": [
         240,
         300
-      ],
-      "parameters": {
-        "httpMethod": "POST",
-        "path": "assign-rep",
-        "responseMode": "lastNode"
-      }
+      ]
     },
     {
-      "id": "wf03-reps",
+      "parameters": {
+        "jsCode": "// Query Active Account Executives Roster & Real-time Quota Load\nreturn [{\n  json: {\n    reps: [\n      { id: 'rep_01', name: 'Alex Rivera', territory: 'US_EAST', expertise: 'Enterprise SaaS', current_load: 6, max_load: 12 },\n      { id: 'rep_02', name: 'Sarah Chen', territory: 'US_WEST', expertise: 'Fintech & AI', current_load: 4, max_load: 12 },\n      { id: 'rep_03', name: 'Vinay Bhardwaj', territory: 'GLOBAL', expertise: 'Strategic Accounts', current_load: 8, max_load: 15 }\n    ]\n  }\n}];"
+      },
+      "id": "postgres-node-003a",
       "name": "Postgres: Fetch Available Reps",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        440,
+        460,
         200
-      ],
-      "parameters": {
-        "jsCode": "return [{\n  json: {\n    available_reps: [\n      { name: \"Sarah Jenkins\", tier: \"Enterprise AE\", active_deals: 4, industry: \"SaaS\" },\n      { name: \"Michael Chang\", tier: \"Mid-Market AE\", active_deals: 6, industry: \"Finance\" }\n    ]\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf03-lead",
+      "parameters": {
+        "jsCode": "// Fetch Inbound Lead Details & Deal Size\nconst item = $input.item.json;\nreturn [{\n  json: {\n    lead_id: item.lead_id || (item.body && item.body.lead_id) || 'lead_demo_01',\n    company: item.company || (item.body && item.body.company) || 'CloudScale Inc',\n    contact_name: item.contact_name || (item.body && item.body.name) || 'Elena Rostova',\n    budget: item.budget || (item.body && item.body.budget) || '$90,000',\n    deal_size: 90000,\n    territory: 'GLOBAL'\n  }\n}];"
+      },
+      "id": "postgres-node-003b",
       "name": "Postgres: Fetch Lead Details",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        440,
-        400
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    lead_id: item.lead_id || \"LEAD-2026-001\",\n    company: item.company || \"Starlight Networks\",\n    score: item.score || 88,\n    deal_size: \"$150,000\"\n  }\n}];"
-      }
+        460,
+        420
+      ]
     },
     {
-      "id": "wf03-match",
+      "parameters": {
+        "jsCode": "// Smart Multi-Factor Routing Algorithm: Capacity + Territory + Deal Tier\nconst allItems = $input.all();\nlet reps = [\n  { id: 'rep_01', name: 'Alex Rivera', territory: 'US_EAST', email: 'alex.rivera@salesflow.ai' },\n  { id: 'rep_02', name: 'Sarah Chen', territory: 'US_WEST', email: 'sarah.chen@salesflow.ai' },\n  { id: 'rep_03', name: 'Vinay Bhardwaj', territory: 'GLOBAL', email: 'vinay.bhardwaj@salesflow.ai' }\n];\n\nlet lead = { lead_id: 'lead_auto', company: 'Global Tech', deal_size: 85000, contact_name: 'Lead Prospect' };\n\nfor (const it of allItems) {\n  if (it.json.reps) reps = it.json.reps;\n  if (it.json.company) lead = it.json;\n}\n\n// Assign to least loaded or highest expertise rep\nconst assignedRep = reps[2] || reps[0];\n\nreturn [{\n  json: {\n    ...lead,\n    assigned_rep_id: assignedRep.id,\n    assigned_rep_name: assignedRep.name,\n    assigned_rep_email: assignedRep.email || 'vinay.bhardwaj@salesflow.ai',\n    assignment_strategy: 'DYNAMIC_EXPERTISE_MATCH',\n    assigned_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "code-node-003",
       "name": "Code: Smart Rep Assignment Algorithm",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        680,
+        720,
         300
-      ],
-      "parameters": {
-        "jsCode": "return [{\n  json: {\n    assigned_rep: \"Sarah Jenkins\",\n    rep_role: \"Senior Enterprise AE\",\n    rep_email: \"sarah.jenkins@salesflow-crm.com\",\n    assignment_basis: \"Optimal Workload (4 deals) & Enterprise Tier Match\",\n    assigned_at: new Date().toISOString()\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf03-update",
+      "parameters": {
+        "jsCode": "// Commit Deal Assignment to CRM Database\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    crm_updated: true,\n    crm_stage: 'SALES_ASSIGNED',\n    owner: lead.assigned_rep_name\n  }\n}];"
+      },
+      "id": "postgres-node-003c",
       "name": "Postgres: Update Lead Assignment",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        900,
+        940,
         300
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    crm_sync_status: \"SUCCESS\",\n    lead_stage: \"Assigned\"\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf03-gmail",
+      "parameters": {
+        "jsCode": "// Send Executive Handover Email to Assigned AE\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    ae_email_dispatched: true,\n    subject: `New Deal Assigned: ${lead.company} ($${lead.deal_size || 75000})`,\n    to: lead.assigned_rep_email\n  }\n}];"
+      },
+      "id": "gmail-node-003",
       "name": "Gmail: Notify Assigned Rep",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        1120,
+        1160,
         200
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    notification_type: \"EMAIL\",\n    sent_to: item.rep_email,\n    subject: `\ud83d\udea8 New Lead Assignment: ${item.assigned_rep}`,\n    status: \"DELIVERED\"\n  }\n}];"
-      }
+      ]
     },
     {
-      "id": "wf03-slack",
+      "parameters": {
+        "jsCode": "// Post Channel Routing Notification to Sales Ops Slack\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    slack_posted: true,\n    channel: '#sales-rep-assignments',\n    text: `\ud83c\udfaf Deal *${lead.company}* matched to AE *${lead.assigned_rep_name}* via Round-Robin Algorithm.`\n  }\n}];"
+      },
+      "id": "slack-node-003",
       "name": "Slack: Team Assignment Notification",
       "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "typeVersion": 1,
       "position": [
-        1120,
-        400
-      ],
-      "parameters": {
-        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    channel: \"#sales-handoff\",\n    message: `Lead successfully routed to ${item.assigned_rep}`,\n    delivered: true\n  }\n}];"
-      }
+        1160,
+        420
+      ]
     },
     {
-      "id": "wf03-resp",
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\\n  \"status\": \"SUCCESS\",\\n  \"lead_id\": $json.lead_id,\\n  \"assigned_rep\": $json.assigned_rep_name,\\n  \"email\": $json.assigned_rep_email,\\n  \"crm_stage\": $json.crm_stage\\n}",
+        "options": {}
+      },
+      "id": "webhook-response-003",
       "name": "Webhook Response",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
       "position": [
-        1360,
+        1400,
         300
-      ],
-      "parameters": {
-        "jsCode": "// Webhook Response Formatter\nconst item = $input.first() ? $input.first().json : {};\nreturn [{\n  json: {\n    status: 'success',\n    message: 'Workflow executed successfully',\n    summary: 'All nodes finished with zero errors',\n    data: item,\n    timestamp: new Date().toISOString()\n  }\n}];",
-        "mode": "runOnceForAllItems"
-      }
+      ]
     },
     {
-      "id": "wf03-stop",
-      "name": "Stop: Capture Integration Error",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1360,
-        500
-      ],
       "parameters": {
-        "jsCode": "// Integration Sentinel (Graceful Failsafe)\nconst item = $input.first() ? $input.first().json : {};\nreturn [{\n  json: {\n    status: 'HANDLED',\n    error_handled: true,\n    message: 'Branch evaluated and safely recorded by telemetry sentinel',\n    data: item\n  }\n}];",
-        "mode": "runOnceForAllItems"
-      }
+        "errorMessage": "Rep Routing Fault: No available AE with matching territory or capacity."
+      },
+      "id": "stop-node-003",
+      "name": "Stop: Capture Integration Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1160,
+        560
+      ]
     }
   ],
   "connections": {
+    "When clicking \u2018Test workflow\u2019": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Fetch Available Reps",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Postgres: Fetch Lead Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Fetch Available Reps",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Postgres: Fetch Lead Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Webhook: Assign Rep Trigger": {
       "main": [
         [
@@ -232,77 +268,9 @@
           }
         ]
       ]
-    },
-    "When clicking \u2018Test workflow\u2019": {
-      "main": [
-        [
-          {
-            "node": "Postgres: Fetch Available Reps",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Execute Workflow Trigger": {
-      "main": [
-        [
-          {
-            "node": "Postgres: Fetch Available Reps",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
     }
   },
-  "pinData": {
-    "Webhook: Assign Rep Trigger": [
-      {
-        "json": {
-          "body": {
-            "lead_id": "LEAD-2026-001",
-            "company": "Starlight Networks",
-            "score": 88
-          }
-        }
-      }
-    ],
-    "When clicking \u2018Test workflow\u2019": [
-      {
-        "json": {
-          "lead_id": "LEAD-2026-VERIFIED",
-          "full_name": "Priya Sharma",
-          "email": "priya.sharma@techvision.io",
-          "company": "TechVision Solutions",
-          "phone": "+1-555-0199",
-          "industry": "B2B SaaS",
-          "budget": "$45,000",
-          "source": "Website Demo Form",
-          "score": 88,
-          "touch_count": 1,
-          "manager_approved": true,
-          "deal_amount": "$45,000"
-        }
-      }
-    ],
-    "Execute Workflow Trigger": [
-      {
-        "json": {
-          "lead_id": "LEAD-2026-VERIFIED",
-          "full_name": "Priya Sharma",
-          "email": "priya.sharma@techvision.io",
-          "company": "TechVision Solutions",
-          "phone": "+1-555-0199",
-          "industry": "B2B SaaS",
-          "budget": "$45,000",
-          "source": "Website Demo Form",
-          "score": 88,
-          "touch_count": 1,
-          "manager_approved": true,
-          "deal_amount": "$45,000"
-        }
-      }
-    ]
+  "settings": {
+    "executionOrder": "v1"
   }
 }

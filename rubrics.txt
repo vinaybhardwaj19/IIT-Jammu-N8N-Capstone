@@ -1,0 +1,203 @@
+=== Page 1 ===
+Guru Nanak Dev Engineering College, Ludhiana 
+Department of Information Technology 
+Rubrics for Evaluation of 4 Weeks Training (TR-101/TR-102/ TR-103) 
+ 
+Rubric #1: Presentation (42 Marks) 
+ 
+  
+Excellent(14,12) Acceptable(11,9) Unacceptable(8,6) 
+ 
+ 
+ 
+ 
+A 
+ 
+ 
+ 
+Project 
+Execution (14) 
+1. All defined objectives 
+are achieved 
+2. Each module working 
+well and properly 
+demonstrated 
+3. All modules of project 
+are well integrated and 
+system working is 
+satisfactory 
+1. Some of the defined 
+objectives are achieved 
+2. Modules are working 
+well in isolation and 
+properly demonstrated 
+3. Modules of project 
+are not properly 
+integrated 
+1. Defined 
+objectives are not 
+achieved 
+2. Modules are not 
+in proper working 
+form that further 
+leads to failure of 
+integrated system 
+ 
+ 
+ 
+ 
+B 
+ 
+ 
+ 
+Presentation 
+and Viva Voce 
+(14) 
+1. Contents of presentation 
+are appropriate and well 
+delivered 
+2. Proper eye contact with 
+audience and clear voice 
+with good spoken 
+language 
+3. Answers effectively in a 
+satisfied manner to queries 
+by the examiner 
+1. Contents of 
+presentation are not 
+appropriate 
+2. Eye contact with few 
+people and clear voice 
+with good spoken 
+language 
+3. Answers 
+appropriately to queries 
+by the examiner 
+1. Contents of 
+presentation are 
+not appropriate 
+and not well 
+delivered 
+2. Poor delivery 
+of presentation 
+3. Does not answer 
+to queries by the 
+examiner 
+ 
+ 
+ 
+C   
+ 
+Project 
+Domain 
+Knowledge 
+(14) 
+ 
+Excellent knowledge of the 
+technology implemented 
+with background information 
+& real time applications 
+ 
+Appropriate knowledge 
+of the technology 
+implemented without 
+background information 
+& real time applications 
+No knowledge of 
+the technology 
+implemented with 
+background 
+information & real 
+time 
+applications 
+
+=== Page 2 ===
+Rubric #2: Report (18 Marks) 
+ 
+ 
+  Excellent(06) Acceptable(03) Unacceptable(01) 
+ 
+ 
+a. 
+ 
+Objectives of 
+the proposed 
+work (06) 
+ 
+All objectives of the proposed 
+work are well defined 
+Some objectives 
+of the proposed 
+work are well 
+defined 
+Objectives of the 
+proposed work 
+are either not 
+identified or not 
+well defined 
+ 
+ 
+ 
+ 
+ 
+ 
+b. 
+ 
+ 
+ 
+ 
+Conclusions 
+and 
+Discussion 
+(06) 
+ 
+ 
+ 
+1. Results are presented in very 
+appropriate manner 
+2. Project work is well 
+summarized and concluded 
+3. Future extensions in the project 
+are well specified 
+1. Results are 
+presented in good 
+manner 
+2. Project work is 
+not well 
+summarized and 
+concluded 
+3. Future 
+extensions in the 
+project are 
+specified 
+ 
+1. Results are not 
+presented properly 
+2. Project work 
+is not 
+summarized and 
+concluded 
+3. Future 
+extensions in the 
+project are not 
+specified 
+ 
+ 
+c. 
+Formatting 
+of project 
+report (06) 
+ 
+Project report is according to the 
+specified format 
+Project report is 
+not fully 
+according to the 
+specified format 
+Project report not 
+prepared 
+according to the 
+specified format 
+ 
+Total = Rubrics1(42) + Rubrics2 (18) = 60 
+

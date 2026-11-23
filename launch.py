@@ -46,13 +46,13 @@ def c(text, color="end"): return f"{COLORS.get(color, '')}{text}{COLORS['end']}"
 def print_banner():
     print(f"""
 {COLORS['cyan']}{COLORS['bold']}
-╔══════════════════════════════════════════════════════════════════╗
-║        🚀 SalesAI SDR v2.0 — Real Integration Edition           ║
-║        IIT Jammu Summer School '26 | Vinay Bhardwaj             ║
-╠══════════════════════════════════════════════════════════════════╣
-║  NEW: Gradio UI • FastAPI • SQLite CRM • Real Web Research      ║
-║       SMTP Email • Meeting Coordinator • N8N Webhooks            ║
-╚══════════════════════════════════════════════════════════════════╝
++------------------------------------------------------------------+
+|           SalesAI SDR v2.0 - Production Cloud Edition            |
+|           IIT Jammu Summer School '26 | Vinay Bhardwaj           |
++------------------------------------------------------------------+
+|  Gradio UI - FastAPI - SQLite WAL - Multi-Worker Concurrency     |
+|  Real Web Research - SMTP Relay - N8N Webhooks - BYOK State      |
++------------------------------------------------------------------+
 {COLORS['end']}""")
 
 
@@ -164,22 +164,25 @@ def start_gradio(port: int = 7860, share: bool = False):
     )
 
 
-def start_api(port: int = 8000):
-    """Launch the FastAPI backend."""
-    print(c(f"\n⚡ Starting FastAPI Backend on http://localhost:{port}", "cyan"))
+def start_api(port: int = 8000, workers: int = None):
+    """Launch the FastAPI backend with multi-worker concurrency."""
+    workers = workers or int(os.environ.get("WEB_CONCURRENCY", os.environ.get("WORKERS", "1" if sys.platform == "win32" else "4")))
+    print(c(f"\n[LAUNCH] Starting FastAPI Backend on http://0.0.0.0:{port} ({workers} worker pool)", "cyan"))
     print(c(f"   Docs: http://localhost:{port}/docs", "cyan"))
     print(c(f"   N8N Webhook: http://localhost:{port}/webhook/n8n", "cyan"))
     
     import uvicorn
-    # Import app from api_server
     sys.path.insert(0, ROOT)
-    from api_server import app
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    if workers > 1:
+        uvicorn.run("api_server:app", host="0.0.0.0", port=port, workers=workers, access_log=True)
+    else:
+        from api_server import app
+        uvicorn.run(app, host="0.0.0.0", port=port, access_log=True)
 
 
-def start_both(gradio_port=7860, api_port=8000, share: bool = False):
+def start_both(gradio_port=7860, api_port=8000, share: bool = False, workers: int = 1):
     """Start both Gradio and FastAPI concurrently."""
-    api_thread = threading.Thread(target=start_api, args=(api_port,), daemon=True)
+    api_thread = threading.Thread(target=start_api, args=(api_port, workers), daemon=True)
     api_thread.start()
     time.sleep(2)
     start_gradio(gradio_port, share=share)
@@ -195,6 +198,7 @@ def main():
     parser.add_argument("--public", action="store_true", dest="share", help="Alias for --share")
     parser.add_argument("--gradio-port", type=int, default=7860)
     parser.add_argument("--api-port",    type=int, default=8000)
+    parser.add_argument("--workers",     type=int, default=None, help="Number of worker processes for FastAPI backend")
     args = parser.parse_args()
 
     print_banner()
@@ -203,20 +207,21 @@ def main():
         raise SystemExit(0 if run_quick_test() else 1)
 
     if args.api:
-        start_api(args.api_port)
+        start_api(args.api_port, workers=args.workers)
     elif args.both:
-        start_both(args.gradio_port, args.api_port, share=args.share)
+        start_both(args.gradio_port, args.api_port, share=args.share, workers=args.workers or 1)
     elif args.cli:
         # Fall through to original CLI
         os.chdir(os.path.join(ROOT, 'Tab2_SalesAI_Agents'))
         subprocess.run([sys.executable, "main.py"])
     else:
         # Default: Gradio UI
-        print(c("\n📋 Startup Tips:", "yellow"))
-        print(c("  • python launch.py          → Gradio UI at http://localhost:7860", "yellow"))
-        print(c("  • python launch.py --share  → 🌍 Generate PUBLIC URL for IIT evaluators", "yellow"))
-        print(c("  • python launch.py --both   → Gradio + FastAPI running simultaneously", "yellow"))
-        print(c("  • python launch.py --test   → Quick system health check\n", "yellow"))
+        print(c("\n[TIPS] Startup Commands:", "yellow"))
+        print(c("  • python launch.py          -> Gradio UI at http://localhost:7860", "yellow"))
+        print(c("  • python launch.py --share  -> Public link for evaluators", "yellow"))
+        print(c("  • python launch.py --both   -> Gradio + FastAPI running simultaneously", "yellow"))
+        print(c("  • python launch.py --api    -> FastAPI backend with multi-worker pool", "yellow"))
+        print(c("  • python launch.py --test   -> Quick system health check\n", "yellow"))
         start_gradio(args.gradio_port, share=args.share)
 
 
