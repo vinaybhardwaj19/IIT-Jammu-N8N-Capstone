@@ -944,7 +944,8 @@ def execute_n8n_workflow(
     custom_budget: str,
     custom_notes: str,
     session_state: Optional[Dict[str, Any]] = None,
-    progress=gr.Progress()
+    custom_website: str = "",
+    progress=gr.Progress(),
 ):
     """POST the selected workflow payload to its actual n8n webhook."""
     import urllib.error
@@ -983,10 +984,10 @@ def execute_n8n_workflow(
         lead_label, custom_name, custom_company, custom_email, custom_role,
         custom_industry, custom_budget, custom_notes,
     )
-    required = ("full_name", "company", "email")
-    missing = [field for field in required if not str(lead.get(field) or "").strip()]
-    if missing or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", str(lead.get("email") or "").strip()):
-        message = "A valid contact name, company, and email address are required for live execution."
+    if str(custom_website or "").strip():
+        lead["website"] = str(custom_website).strip()
+    if not any(str(lead.get(f) or "").strip() for f in ("full_name", "company", "email")):
+        message = "Enter a contact name, company, or email address before live execution."
         return f"### Execution paused\n\n> {message}", "{}", (
             '<div class="workflow-summary-card error"><div class="summary-status-badge error">INPUT REQUIRED</div>'
             f"<p>{escape(message)}</p></div>"
@@ -1018,12 +1019,13 @@ def execute_n8n_workflow(
 
     payload = {
         "lead_id": str(lead.get("lead_id") or f"LEAD-TEST-{datetime.now().strftime('%Y%m%d%H%M%S')}"),
-        "full_name": str(lead["full_name"]).strip(),
-        "company": str(lead["company"]).strip(),
-        "email": str(lead["email"]).strip(),
+        "full_name": str(lead.get("full_name") or "").strip(),
+        "company": str(lead.get("company") or "").strip(),
+        "email": str(lead.get("email") or "").strip(),
         "role": str(lead.get("role") or "").strip(),
         "industry": str(lead.get("industry") or "").strip(),
         "budget": str(lead.get("budget") or "").strip(),
+        "website": str(lead.get("website") or "").strip(),
         "notes": str(lead.get("notes") or "").strip(),
         "source": "n8n-operations-dashboard",
     }
@@ -1041,13 +1043,50 @@ def execute_n8n_workflow(
             status_code = response.status
             response_text = response.read(10000).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        response_text = exc.read(2000).decode("utf-8", errors="replace")
-        message = f"n8n returned HTTP {exc.code}: {response_text[:500] or exc.reason}"
-        gr.Warning(message)
-        return f"### n8n webhook failed\n\n> {message}", "{}", (
-            '<div class="workflow-summary-card error"><div class="summary-status-badge error">N8N REQUEST FAILED</div>'
-            f"<p>{escape(message)}</p></div>"
+        response_text = exc.read(4000).decode("utf-8", errors="replace")
+        try:
+            err_body = json.loads(response_text) if response_text else {}
+        except json.JSONDecodeError:
+            err_body = {"raw_error": response_text or exc.reason}
+        err_result = {
+            "workflow_id": wf_clean,
+            "workflow_name": workflow["name"],
+            "webhook_route": f"/webhook/{route}",
+            "http_status": exc.code,
+            "rejected": True,
+            "response": err_body,
+        }
+        err_json = json.dumps(err_result, indent=2, ensure_ascii=False)
+        reasons = []
+        if isinstance(err_body, dict):
+            if err_body.get("error"):
+                reasons.append(str(err_body["error"]))
+            if err_body.get("message"):
+                reasons.append(str(err_body["message"]))
+            for item in (err_body.get("errors") or err_body.get("warnings") or []):
+                reasons.append(str(item))
+        reason_text = "; ".join(dict.fromkeys(reasons)) or (response_text[:300] or str(exc.reason))
+        badge_label = f"N8N WORKFLOW REJECTED (HTTP {exc.code})" if exc.code in (400, 422) else f"N8N REQUEST FAILED (HTTP {exc.code})"
+        gr.Warning(f"{badge_label}: {reason_text[:180]}")
+        trace = (
+            f"### n8n Workflow Rejected Request (`HTTP {exc.code}`)\n\n"
+            f"- Workflow: **{workflow['name']}** (`{wf_clean}`)\n"
+            f"- Route: `POST /webhook/{route}`\n"
+            f"- HTTP status: **{exc.code}**\n"
+            f"- Reason: {reason_text}\n\n"
+            f"```json\n{err_json}\n```"
         )
+        summary_card = f'''<div class="workflow-summary-card error">
+          <div class="summary-card-top">
+            <div class="summary-status-badge error"><span>{escape(badge_label)}</span></div>
+            <div class="summary-meta-pills"><span class="meta-pill">HTTP {exc.code}</span><span class="meta-pill">Not saved to CRM</span></div>
+          </div>
+          <div class="summary-card-content">
+            <h4 class="summary-title">{wf_clean} · {escape(workflow["name"])}</h4>
+            <p class="summary-desc">{escape(reason_text[:280])}</p>
+          </div>
+        </div>'''
+        return trace, f"```json\n{err_json}\n```", summary_card
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         message = f"Could not reach the n8n webhook: {exc}"
         gr.Warning(message)
@@ -1070,16 +1109,30 @@ def execute_n8n_workflow(
     if progress:
         progress(1.0, desc="n8n returned a webhook response.")
     response_json = json.dumps(result, indent=2, ensure_ascii=False)
-    summary_card = f'''<div class="workflow-summary-card live">
-      <div class="summary-card-top">
-        <div class="summary-status-badge live"><span class="pulse-dot live"></span><span>N8N WEBHOOK RESPONDED</span></div>
-        <div class="summary-meta-pills"><span class="meta-pill">HTTP {status_code}</span><span class="meta-pill safe">External workflow effects may have occurred</span></div>
-      </div>
-      <div class="summary-card-content">
-        <h4 class="summary-title">{wf_clean} · {escape(workflow["name"])}</h4>
-        <p class="summary-desc">n8n returned a response for <code>POST /webhook/{escape(route)}</code>. Review the response payload before treating downstream integrations as verified.</p>
-      </div>
-    </div>'''
+    is_rejected = isinstance(response_body, dict) and str(response_body.get("status", "")).upper() in ("REJECTED_UNVERIFIED", "ERROR")
+    if is_rejected:
+        warnings = response_body.get("warnings") or [response_body.get("error") or "Lead verification failed."]
+        summary_card = f'''<div class="workflow-summary-card error">
+          <div class="summary-card-top">
+            <div class="summary-status-badge error"><span>N8N WORKFLOW REJECTED</span></div>
+            <div class="summary-meta-pills"><span class="meta-pill">HTTP {status_code}</span><span class="meta-pill">Not saved to CRM</span></div>
+          </div>
+          <div class="summary-card-content">
+            <h4 class="summary-title">{wf_clean} · {escape(workflow["name"])}</h4>
+            <p class="summary-desc">{escape(str(warnings[0]))}</p>
+          </div>
+        </div>'''
+    else:
+        summary_card = f'''<div class="workflow-summary-card live">
+          <div class="summary-card-top">
+            <div class="summary-status-badge live"><span class="pulse-dot live"></span><span>N8N WEBHOOK RESPONDED</span></div>
+            <div class="summary-meta-pills"><span class="meta-pill">HTTP {status_code}</span><span class="meta-pill safe">External workflow effects may have occurred</span></div>
+          </div>
+          <div class="summary-card-content">
+            <h4 class="summary-title">{wf_clean} · {escape(workflow["name"])}</h4>
+            <p class="summary-desc">n8n returned a response for <code>POST /webhook/{escape(route)}</code>. Review the response payload before treating downstream integrations as verified.</p>
+          </div>
+        </div>'''
     trace = (
         f"### n8n Webhook Response\n\n"
         f"- Workflow: **{workflow['name']}** (`{wf_clean}`)\n"
@@ -7157,7 +7210,7 @@ def build_gradio_app():
                                 )
                                 live_btn.click(
                                     execute_n8n_workflow,
-                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes, session_state],
+                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes, session_state, sim_website],
                                     outputs=[sim_log, sim_json, sim_summary]
                                 )
 

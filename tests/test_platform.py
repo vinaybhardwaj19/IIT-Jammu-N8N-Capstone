@@ -800,4 +800,39 @@ def test_real_lead_verification_blocks_fake_and_saves_verified(monkeypatch):
             os.remove(test_db_path)
 
 
+def test_n8n_runner_renders_http_422_rejection(monkeypatch):
+    """Verify execute_n8n_workflow renders N8N WORKFLOW REJECTED cleanly on HTTP 422."""
+    import io
+    import urllib.error
+    from gradio_app import execute_n8n_workflow
+
+    def fake_urlopen(request, timeout):
+        raise urllib.error.HTTPError(
+            url=request.full_url,
+            code=422,
+            msg="Unprocessable Entity",
+            hdrs=None,
+            fp=io.BytesIO(b'{"status":"REJECTED_UNVERIFIED","code":422,"error":"Lead rejected: domain/MX verification failed","warnings":["Domain failed DNS lookup"]}'),
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    trace, telemetry, summary = execute_n8n_workflow(
+        "WF-01",
+        "— Enter manually —",
+        "Fake Tester",
+        "Nowhere Corp",
+        "fake@nonexistent-domain.xyz",
+        "VP",
+        "SaaS",
+        "$10,000",
+        "Test rejection",
+        session_state={"webhook_url": "http://127.0.0.1:5678/webhook/salesflow"},
+        progress=None,
+    )
+    assert "HTTP 422" in trace
+    assert "N8N WORKFLOW REJECTED (HTTP 422)" in summary
+    assert '"rejected": true' in telemetry
+
+
+
 
