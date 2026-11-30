@@ -221,7 +221,7 @@ def test_n8n_runner_posts_to_workflow_webhook(monkeypatch):
 
     assert captured["url"] == "http://127.0.0.1:5678/webhook/capture-lead"
     assert captured["payload"]["email"] == "workflow-test@example.test"
-    assert captured["timeout"] == 15
+    assert captured["timeout"] == 30  # updated from 15 → 30 for tight n8n response tolerance
     assert "HTTP status: **200**" in trace
     assert '"status": "ok"' in telemetry
     assert "N8N WEBHOOK RESPONDED" in summary

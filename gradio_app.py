@@ -754,15 +754,22 @@ def render_workflow_diagram(workflow_file: str) -> str:
 
 
 # ── Live N8N Webhook Runner ────────────────────────────────────
-def _workflow_lead(lead_label, custom_name, custom_company, custom_email, custom_role, custom_industry, custom_budget, custom_notes):
+def _workflow_lead(lead_label, custom_name, custom_company, custom_email, custom_role, custom_industry, custom_budget, custom_notes, custom_website=""):
+    """Build a lead dict from a preset label or custom fields. All 9 canonical fields are populated."""
     saved_lead = get_lead_by_label(lead_label) if lead_label and lead_label != "— Enter manually —" else {}
-    return saved_lead or {
+    if saved_lead:
+        # Overlay custom_website if provided
+        if str(custom_website or "").strip():
+            saved_lead["website"] = str(custom_website).strip()
+        return saved_lead
+    return {
         "full_name": (custom_name or "Priya Sharma").strip(),
         "company": (custom_company or "TechVision Solutions").strip(),
         "email": (custom_email or "priya.sharma@techvision.io").strip(),
         "role": (custom_role or "VP of Sales Operations").strip(),
         "industry": (custom_industry or "Enterprise B2B SaaS").strip(),
         "budget": (custom_budget or "$50,000 ARR").strip(),
+        "website": str(custom_website or "").strip(),
         "notes": (custom_notes or "Series A enterprise prospect evaluated for automated SDR pipeline").strip(),
     }
 
@@ -777,6 +784,7 @@ def simulate_n8n_workflow(
     custom_industry: str = "",
     custom_budget: str = "",
     custom_notes: str = "",
+    custom_website: str = "",
 ):
     """Render a high-contrast, structured simulation trace for all workflow nodes without remote side effects."""
     wf_id = wf_choice.split(":")[0].strip().split()[-1] if ":" in wf_choice else wf_choice.strip()
@@ -795,7 +803,7 @@ def simulate_n8n_workflow(
 
     lead = _workflow_lead(
         lead_preset, custom_name, custom_company, custom_email, custom_role,
-        custom_industry, custom_budget, custom_notes,
+        custom_industry, custom_budget, custom_notes, custom_website,
     )
     sim_id = f"SIM-{datetime.now().strftime('%Y%m%d%H%M%S%f')[:17]}"
     trace = []
@@ -1039,7 +1047,7 @@ def execute_n8n_workflow(
     if progress:
         progress(0.25, desc=f"Sending payload to n8n {wf_clean} webhook...")
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             status_code = response.status
             response_text = response.read(10000).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -7205,7 +7213,7 @@ def build_gradio_app():
                                 )
                                 sim_btn.click(
                                     simulate_n8n_workflow,
-                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes],
+                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes, sim_website],
                                     outputs=[sim_log, sim_json, sim_summary]
                                 )
                                 live_btn.click(
@@ -7282,19 +7290,29 @@ def build_gradio_app():
 
                     # ── MODULE 2: ENTERPRISE CRM & PIPELINE KANBAN ──────────
                     with gr.TabItem("Enterprise CRM", id="mod-crm"):
-                        gr.HTML("""
-                        <div style="background: #ffffff; border: 1.5px solid #059669; border-radius: 12px; padding: 16px 22px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; box-shadow: 0 2px 8px rgba(5, 150, 105, 0.05);">
-                          <div>
-                            <div style="font-size: 11px; font-weight: 800; color: #059669; text-transform: uppercase; letter-spacing: 0.06em;">Module 2 • Revenue Pipeline</div>
-                            <div style="font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 2px;">Centralized CRM Pipeline & Visual Sales Kanban</div>
-                            <div style="font-size: 13px; color: #475569; margin-top: 3px;">Live SQLite WAL Database · 133+ Deals · Real-Time Stage Progression & Slippage Sentinel</div>
-                          </div>
-                          <div style="display: flex; gap: 8px;">
-                            <span class="status-pill success">$3.77M PIPELINE</span>
-                            <span class="status-pill info">SQLITE WAL ACTIVE</span>
-                          </div>
-                        </div>
-                        """)
+                        def _crm_module_header_html():
+                            """Live CRM header with deal count & pipeline value from SQLite."""
+                            try:
+                                _stats = get_pipeline_stats()
+                                _total = int(_stats.get("total_leads", 0) or 0)
+                                _leads = get_all_leads(limit=2000)
+                                _pval = sum(estimate_deal_amount(l.get("estimated_deal_size")) or 0 for l in _leads)
+                                _deal_txt = f"{_total}+ Deals" if _total > 0 else "No Deals Yet"
+                                _pip_txt = f"${_pval:,.0f}" if _pval > 0 else "—"
+                            except Exception:
+                                _deal_txt = "Live Deals"
+                                _pip_txt = "—"
+                            return f"""<div style="background:#ffffff;border:1.5px solid #059669;border-radius:12px;padding:16px 22px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;box-shadow:0 2px 8px rgba(5,150,105,0.05);">
+                              <div>
+                                <div style="font-size:11px;font-weight:800;color:#059669;text-transform:uppercase;letter-spacing:0.06em;">Module 2 • Revenue Pipeline</div>
+                                <div style="font-size:18px;font-weight:800;color:#0f172a;margin-top:2px;">Centralized CRM Pipeline &amp; Visual Sales Kanban</div>
+                                <div style="font-size:13px;color:#475569;margin-top:3px;">Live SQLite WAL Database · {_deal_txt} · Real-Time Stage Progression &amp; Slippage Sentinel</div>
+                              </div>
+                              <div style="display:flex;gap:8px;">
+                                <span class="status-pill success">{_pip_txt} PIPELINE</span>
+                                <span class="status-pill info">SQLITE WAL ACTIVE</span>
+                              </div></div>"""
+                        crm_header_html = gr.HTML(_crm_module_header_html)
                         with gr.Tabs():
                             with gr.TabItem("Visual Sales Kanban"):
                                 with gr.Row():
@@ -7320,7 +7338,7 @@ def build_gradio_app():
                                         scale=2
                                     )
                                     kb_stage_select = gr.Dropdown(
-                                        ["New Lead", "Researching", "Qualified", "Proposal Sent", "Closed Won"],
+                                        ["New Lead", "Researching", "Qualified", "Proposal Sent", "Closed Won", "Closed Lost"],
                                         label="Target Stage",
                                         value="Qualified",
                                         scale=1
@@ -7340,7 +7358,10 @@ def build_gradio_app():
                                     return formatted_msg, board_html, gr.update(choices=updated_choices, value=lid)
 
                                 kb_move_btn.click(on_move_deal, inputs=[kb_lead_select, kb_stage_select], outputs=[kb_move_status, kb_board, kb_lead_select])
-                                kb_refresh_btn.click(lambda: (generate_kanban_board_html(), gr.update(choices=get_crm_kanban_dropdown_choices())), outputs=[kb_board, kb_lead_select])
+                                kb_refresh_btn.click(
+                                    lambda: (_crm_module_header_html(), generate_kanban_board_html(), gr.update(choices=get_crm_kanban_dropdown_choices())),
+                                    outputs=[crm_header_html, kb_board, kb_lead_select]
+                                )
 
                             with gr.TabItem("Pipeline Analytics & Records"):
                                 with gr.Row():
@@ -7349,7 +7370,7 @@ def build_gradio_app():
                                 
                                 with gr.Row():
                                     crm_search = gr.Textbox(placeholder="Search records by company, contact name, role, or Lead ID...", label="Filter Database Records", show_label=False, scale=3)
-                                    crm_stage_filter = gr.Dropdown(["All Stages", "New Lead", "Researching", "Qualified", "Proposal Sent", "Closed Won"], value="All Stages", show_label=False, scale=1)
+                                    crm_stage_filter = gr.Dropdown(["All Stages", "New Lead", "Researching", "Qualified", "Proposal Sent", "Closed Won", "Closed Lost"], value="All Stages", show_label=False, scale=1)
 
                                 dash_visuals = gr.HTML()
                                 crm_md = gr.Markdown()

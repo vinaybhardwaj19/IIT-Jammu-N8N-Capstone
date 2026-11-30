@@ -82,7 +82,8 @@ def generate_kanban_board_html() -> str:
         ("Researching", "In Research", "#2563eb", "Enrichment & account intelligence"),
         ("Qualified", "Qualified (BANT)", "#059669", "Passed BANT >= 60 threshold"),
         ("Proposal Sent", "Proposal Sent", "#7c3aed", "Formal quote & commercial terms"),
-        ("Closed Won", "Closed Won", "#10b981", "Contract executed & revenue won")
+        ("Closed Won", "Closed Won", "#10b981", "Contract executed & revenue won"),
+        ("Closed Lost", "Closed Lost", "#ef4444", "Opportunity lost – post-mortem queued"),
     ]
 
     grouped: Dict[str, List[Dict[str, Any]]] = {s[0]: [] for s in stages}
@@ -137,7 +138,7 @@ def generate_kanban_board_html() -> str:
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(5, minmax(240px, 1fr)); gap: 14px; overflow-x: auto; padding-bottom: 12px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; overflow-x: auto; padding-bottom: 12px;">
     """
 
     for stage_key, stage_title, color, desc in stages:
