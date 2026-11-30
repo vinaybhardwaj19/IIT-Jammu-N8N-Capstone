@@ -55,9 +55,9 @@ def get_smtp_config() -> Dict:
     brevo_enabled = bool(brevo_key and brevo_from)
     apps_script_enabled = bool(apps_script_url)
     transport = (
+        "sendgrid" if sendgrid_enabled else
         "brevo" if brevo_enabled else
         "apps_script" if apps_script_enabled else
-        "sendgrid" if sendgrid_enabled else
         ("smtp" if smtp_enabled else "sandbox")
     )
     return {
@@ -304,34 +304,6 @@ def send_email(
     full_html = _wrap_html_template(html_body, subject, recipient_email=to_email)
 
     # Primary HTTPS APIs (port 443 — bypasses cloud outbound SMTP port blocks on Render Free Tier)
-    if cfg["brevo_enabled"] and not attachments:
-        brevo_res = _send_via_brevo(
-            to_email=to_email,
-            subject=subject,
-            full_html=full_html,
-            plain_text=plain_text,
-            from_name=from_name or cfg["from_name"],
-            from_email=cfg["brevo_from"],
-            api_key=cfg["brevo_key"],
-            reply_to=reply_to or cfg["brevo_from"],
-            cc=cc,
-        )
-        if brevo_res.get("success") or (not cfg["apps_script_enabled"] and not cfg["sendgrid_enabled"] and not cfg["smtp_enabled"]):
-            return brevo_res
-
-    if cfg["apps_script_enabled"] and not attachments:
-        gas_res = _send_via_apps_script(
-            to_email=to_email,
-            subject=subject,
-            full_html=full_html,
-            plain_text=plain_text,
-            from_name=from_name or cfg["from_name"],
-            script_url=cfg["apps_script_url"],
-            reply_to=reply_to or cfg["user"],
-        )
-        if gas_res.get("success") or (not cfg["sendgrid_enabled"] and not cfg["smtp_enabled"]):
-            return gas_res
-
     if cfg["sendgrid_enabled"] and not attachments:
         sg_res = _send_via_sendgrid(
             to_email=to_email,
@@ -344,8 +316,36 @@ def send_email(
             reply_to=reply_to or cfg["sendgrid_from"],
             cc=cc,
         )
-        if sg_res.get("success") or not cfg["smtp_enabled"]:
+        if sg_res.get("success") or (not cfg["brevo_enabled"] and not cfg["apps_script_enabled"] and not cfg["smtp_enabled"]):
             return sg_res
+
+    if cfg["brevo_enabled"] and not attachments:
+        brevo_res = _send_via_brevo(
+            to_email=to_email,
+            subject=subject,
+            full_html=full_html,
+            plain_text=plain_text,
+            from_name=from_name or cfg["from_name"],
+            from_email=cfg["brevo_from"],
+            api_key=cfg["brevo_key"],
+            reply_to=reply_to or cfg["brevo_from"],
+            cc=cc,
+        )
+        if brevo_res.get("success") or (not cfg["apps_script_enabled"] and not cfg["smtp_enabled"]):
+            return brevo_res
+
+    if cfg["apps_script_enabled"] and not attachments:
+        gas_res = _send_via_apps_script(
+            to_email=to_email,
+            subject=subject,
+            full_html=full_html,
+            plain_text=plain_text,
+            from_name=from_name or cfg["from_name"],
+            script_url=cfg["apps_script_url"],
+            reply_to=reply_to or cfg["user"],
+        )
+        if gas_res.get("success") or not cfg["smtp_enabled"]:
+            return gas_res
 
     if not cfg["smtp_enabled"]:
         return {"success": False, "error": "Configured HTTPS email transport failed and SMTP fallback is not set."}
@@ -612,8 +612,20 @@ def _wrap_html_template(body: str, subject: str, recipient_email: str = "") -> s
 
 
 def get_smtp_status() -> Dict:
-    """Return current active email transport status (Brevo / Apps Script / SendGrid / SMTP / Sandbox — no secrets exposed)."""
+    """Return current active email transport status (SendGrid / Brevo / Apps Script / SMTP / Sandbox — no secrets exposed)."""
     cfg = get_smtp_config()
+    if cfg["sendgrid_enabled"]:
+        from_masked = cfg["sendgrid_from"]
+        return {
+            "configured": True,
+            "transport": "sendgrid",
+            "host": "api.sendgrid.com",
+            "port": 443,
+            "user": from_masked,
+            "from_name": cfg["from_name"],
+            "admin_email": cfg["admin_email"],
+            "status": f"SendGrid Live API active ({from_masked})",
+        }
     if cfg["brevo_enabled"]:
         from_masked = cfg["brevo_from"]
         return {
@@ -636,18 +648,6 @@ def get_smtp_status() -> Dict:
             "from_name": cfg["from_name"],
             "admin_email": cfg["admin_email"],
             "status": "Gmail Apps Script HTTPS relay active",
-        }
-    if cfg["sendgrid_enabled"]:
-        from_masked = cfg["sendgrid_from"]
-        return {
-            "configured": True,
-            "transport": "sendgrid",
-            "host": "api.sendgrid.com",
-            "port": 443,
-            "user": from_masked,
-            "from_name": cfg["from_name"],
-            "admin_email": cfg["admin_email"],
-            "status": f"SendGrid Live API active ({from_masked})",
         }
     user_masked = cfg["user"][:3] + "***" + cfg["user"].split("@")[-1] if cfg["user"] and "@" in cfg["user"] else ("Configured" if cfg["user"] else "Not set")
     viewer = " · Review online: https://ethereal.email/messages" if "ethereal" in cfg["host"].lower() else ""

@@ -755,19 +755,26 @@ def render_workflow_diagram(workflow_file: str) -> str:
               <span class="eyebrow">PRODUCTION WORKFLOW TOPOLOGY</span>
               <h3>{title}</h3>
             </div>
-            <div style="display:flex; gap:8px; align-items:center;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <div class="sf-zoom-bar" role="group" aria-label="Workflow diagram zoom controls">
+                <button type="button" class="sf-zoom-btn" data-zoom-target="wf" data-zoom-action="out" title="Zoom out workflow diagram" aria-label="Zoom out workflow">−</button>
+                <span class="sf-zoom-readout" data-zoom-readout="wf">100%</span>
+                <button type="button" class="sf-zoom-btn" data-zoom-target="wf" data-zoom-action="in" title="Zoom in workflow diagram" aria-label="Zoom in workflow">+</button>
+                <button type="button" class="sf-zoom-btn sf-zoom-fit" data-zoom-target="wf" data-zoom-action="fit" title="Fit diagram to screen">Fit</button>
+                <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="wf" data-zoom-action="reset" title="Reset diagram to 100%">Reset</button>
+              </div>
               <span class="workflow-node-count">{len(nodes)} nodes in export</span>
-              <span class="workflow-node-count" style="background:#f1f5f6;color:#252a31;border-color:#dce0e4;">WORKFLOW EXPORT</span>
             </div>
           </div>
           <div class="workflow-legend-bar">
             <span class="legend-item"><i style="background:#cbd1d7;"></i>Workflow node</span>
             <span class="legend-item"><i style="background:#252a31;"></i>Connection</span>
             <span class="legend-item"><i style="background:#b83256;"></i>Trigger</span>
+            <span class="legend-item" style="margin-left:auto;color:#64748b;font-size:11px;">Tip: Ctrl + scroll or drag to pan</span>
           </div>
-          <p class="workflow-map-note">Node topology rendered from the selected n8n export. Scroll horizontally to inspect the full execution path.</p>
-          <div class="workflow-map-scroll" style="width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; display: block; box-sizing: border-box;">
-            <svg role="img" aria-label="{title} workflow node diagram" viewBox="0 0 {width} {height}" width="{width}" height="{height}" xmlns="http://www.w3.org/2000/svg">
+          <p class="workflow-map-note">Node topology rendered from the selected n8n export. Use Zoom In/Out, Fit, or drag horizontally to inspect every node.</p>
+          <div class="workflow-map-scroll sf-pannable" data-zoom-container="wf" style="width: 100%; max-width: 100%; overflow: auto; -webkit-overflow-scrolling: touch; display: block; box-sizing: border-box;">
+            <svg class="sf-wf-svg" data-base-width="{width}" data-base-height="{height}" role="img" aria-label="{title} workflow node diagram" viewBox="0 0 {width} {height}" width="{width}" height="{height}" xmlns="http://www.w3.org/2000/svg">
               <defs>
                 <marker id="workflow-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
                   <path d="M 0 1 L 7 4 L 0 7 Z" fill="#252a31" />
@@ -5854,6 +5861,389 @@ textarea:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
     flex-direction: column !important;
   }
 }
+
+/* ==============================================================
+   EXECUTIVE WHITE & BLACK POLISH · ZOOM CONTROLS · FULL RESPONSIVE
+   ============================================================== */
+.sf-zoom-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
+  flex-shrink: 0;
+}
+
+.sf-zoom-btn {
+  appearance: none;
+  border: 0 !important;
+  background: transparent !important;
+  color: #111827 !important;
+  font: 700 12px/1 Inter, "Segoe UI", system-ui, sans-serif !important;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px !important;
+  border-radius: 6px !important;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: none !important;
+}
+
+.sf-zoom-btn:hover {
+  background: #f3f4f6 !important;
+  color: #000000 !important;
+}
+
+.sf-zoom-btn:active {
+  background: #111827 !important;
+  color: #ffffff !important;
+}
+
+.sf-zoom-btn.sf-zoom-fit,
+.sf-zoom-btn.sf-zoom-reset {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  color: #4b5563 !important;
+}
+
+.sf-zoom-readout {
+  min-width: 40px;
+  text-align: center;
+  font: 700 11px/1 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #111827;
+  user-select: none;
+}
+
+.sf-pannable {
+  cursor: grab;
+  border-radius: 8px;
+  background: #fafbfc;
+  border: 1px solid #e5e7eb;
+  padding: 8px;
+}
+
+.sf-pannable.is-grabbing {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.sf-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.sf-kpi-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 15px 17px;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
+}
+
+.sf-kpi-card:hover {
+  border-color: #111827;
+}
+
+.sf-kpi-label {
+  font-size: 10.5px;
+  font-weight: 750;
+  color: #6b7280;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+.sf-kpi-value {
+  font-size: 27px;
+  font-weight: 800;
+  color: #111827;
+  margin-top: 5px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-kpi-sub {
+  font-size: 11.5px;
+  color: #4b5563;
+  margin-top: 4px;
+  line-height: 1.4;
+}
+
+.sf-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
+}
+
+.sf-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sf-card-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #111827;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* Horizontal scroll safety for tables & Kanban on tablets/phones */
+.gradio-container table {
+  max-width: 100%;
+}
+
+.gradio-container .prose table,
+#main-workspace-window table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.kanban-board,
+.kanban-columns,
+.pipeline-board {
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+  padding-bottom: 8px;
+}
+
+@media (max-width: 1024px) {
+  .gradio-container {
+    padding: 10px 14px 32px !important;
+  }
+  .ops-topbar {
+    height: auto;
+    min-height: 58px;
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+  }
+  .ops-topbar-nav {
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .sf-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #executive-actions-bar > .gr-row,
+  #executive-actions-bar {
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+  #main-nav-tabs > .tab-wrapper > .tab-container[role="tablist"],
+  #main-nav-tabs .tabs > .tab-wrapper > .tab-container[role="tablist"] {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    scrollbar-width: none !important;
+    gap: 6px !important;
+    padding-bottom: 4px !important;
+  }
+  #main-nav-tabs .tab-container[role="tablist"] button[role="tab"] {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    padding: 8px 13px !important;
+    font-size: 12px !important;
+  }
+  .ops-topbar-nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 480px) {
+  .sf-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gradio-container input,
+  .gradio-container textarea,
+  .gradio-container select {
+    font-size: 14px !important;
+  }
+}
+"""
+
+HEAD = """
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+<script>
+(function () {
+  if (window.__sfZoomInitialized) return;
+  window.__sfZoomInitialized = true;
+
+  const APP_STEPS = [0.75, 0.85, 0.90, 1.00, 1.10, 1.25, 1.40, 1.50];
+  const SVG_STEPS = [0.50, 0.65, 0.80, 1.00, 1.20, 1.45, 1.75, 2.00];
+  const STORAGE_KEY = "salesflow_ui_zoom_v1";
+
+  let appZoom = 1.0;
+  let archZoom = 1.0;
+  let wfZoom = 1.0;
+
+  try {
+    const saved = parseFloat(localStorage.getItem(STORAGE_KEY) || "1");
+    if (!isNaN(saved) && saved >= 0.70 && saved <= 1.60) appZoom = saved;
+  } catch (e) {}
+
+  function pct(val) {
+    return Math.round(val * 100) + "%";
+  }
+
+  function applyAppZoom() {
+    const container = document.querySelector(".gradio-container") || document.body;
+    if (container) {
+      container.style.zoom = String(appZoom);
+    }
+    document.querySelectorAll('[data-zoom-readout="app"]').forEach((el) => {
+      el.textContent = pct(appZoom);
+    });
+    try { localStorage.setItem(STORAGE_KEY, String(appZoom)); } catch (e) {}
+  }
+
+  function applySvgZoom(target) {
+    const scale = target === "arch" ? archZoom : wfZoom;
+    const selector = target === "arch" ? ".sf-arch-svg" : ".sf-wf-svg";
+    document.querySelectorAll(selector).forEach((svg) => {
+      const baseW = parseFloat(svg.getAttribute("data-base-width") || svg.getAttribute("width") || "920");
+      const baseH = parseFloat(svg.getAttribute("data-base-height") || svg.getAttribute("height") || "120");
+      if (!isNaN(baseW) && !isNaN(baseH)) {
+        svg.style.width = Math.round(baseW * scale) + "px";
+        svg.style.height = Math.round(baseH * scale) + "px";
+        svg.style.maxWidth = "none";
+      }
+    });
+    document.querySelectorAll('[data-zoom-readout="' + target + '"]').forEach((el) => {
+      el.textContent = pct(scale);
+    });
+  }
+
+  function nextStep(current, steps, dir) {
+    if (dir > 0) {
+      for (let i = 0; i < steps.length; i++) if (steps[i] > current + 0.01) return steps[i];
+      return steps[steps.length - 1];
+    } else {
+      for (let i = steps.length - 1; i >= 0; i--) if (steps[i] < current - 0.01) return steps[i];
+      return steps[0];
+    }
+  }
+
+  function fitTarget(target) {
+    if (target === "app") {
+      appZoom = 1.0;
+      applyAppZoom();
+      return;
+    }
+    const container = document.querySelector('[data-zoom-container="' + target + '"]');
+    const svg = container && container.querySelector(target === "arch" ? ".sf-arch-svg" : ".sf-wf-svg");
+    if (!container || !svg) return;
+    const baseW = parseFloat(svg.getAttribute("data-base-width") || "920");
+    const availW = Math.max(240, container.clientWidth - 20);
+    const fitScale = Math.max(0.40, Math.min(1.50, +(availW / baseW).toFixed(2)));
+    if (target === "arch") archZoom = fitScale;
+    else wfZoom = fitScale;
+    applySvgZoom(target);
+  }
+
+  function handleAction(target, action) {
+    if (target === "app") {
+      if (action === "in") appZoom = nextStep(appZoom, APP_STEPS, 1);
+      else if (action === "out") appZoom = nextStep(appZoom, APP_STEPS, -1);
+      else appZoom = 1.0;
+      applyAppZoom();
+    } else if (target === "arch" || target === "wf") {
+      if (action === "fit") {
+        fitTarget(target);
+        return;
+      }
+      const curr = target === "arch" ? archZoom : wfZoom;
+      const next = action === "in" ? nextStep(curr, SVG_STEPS, 1) : action === "out" ? nextStep(curr, SVG_STEPS, -1) : 1.0;
+      if (target === "arch") archZoom = next;
+      else wfZoom = next;
+      applySvgZoom(target);
+    }
+  }
+
+  document.addEventListener("click", function (ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest(".sf-zoom-btn") : null;
+    if (!btn) return;
+    ev.preventDefault();
+    const target = btn.getAttribute("data-zoom-target") || "app";
+    const action = btn.getAttribute("data-zoom-action") || "reset";
+    handleAction(target, action);
+  });
+
+  // Ctrl/Cmd + Mouse Wheel zoom inside diagram canvases
+  document.addEventListener("wheel", function (ev) {
+    if (!(ev.ctrlKey || ev.metaKey)) return;
+    const scroller = ev.target && ev.target.closest ? ev.target.closest("[data-zoom-container]") : null;
+    if (!scroller) return;
+    ev.preventDefault();
+    const target = scroller.getAttribute("data-zoom-container");
+    handleAction(target, ev.deltaY < 0 ? "in" : "out");
+  }, { passive: false });
+
+  // Keyboard shortcuts: Alt+= (Zoom In), Alt+- (Zoom Out), Alt+0 (Reset)
+  document.addEventListener("keydown", function (ev) {
+    if (!ev.altKey) return;
+    if (ev.key === "=" || ev.key === "+") { ev.preventDefault(); handleAction("app", "in"); }
+    else if (ev.key === "-") { ev.preventDefault(); handleAction("app", "out"); }
+    else if (ev.key === "0") { ev.preventDefault(); handleAction("app", "reset"); }
+  });
+
+  // Drag-to-pan on diagram containers
+  let panEl = null, startX = 0, startScrollLeft = 0;
+  document.addEventListener("mousedown", function (ev) {
+    if (ev.button !== 0) return;
+    const scroller = ev.target && ev.target.closest ? ev.target.closest(".sf-pannable") : null;
+    if (!scroller) return;
+    panEl = scroller;
+    startX = ev.pageX - scroller.offsetLeft;
+    startScrollLeft = scroller.scrollLeft;
+    scroller.classList.add("is-grabbing");
+  });
+  document.addEventListener("mousemove", function (ev) {
+    if (!panEl) return;
+    const x = ev.pageX - panEl.offsetLeft;
+    panEl.scrollLeft = startScrollLeft - (x - startX);
+  });
+  document.addEventListener("mouseup", function () {
+    if (panEl) {
+      panEl.classList.remove("is-grabbing");
+      panEl = null;
+    }
+  });
+
+  // Re-apply zoom cleanly after Gradio mounts/updates DOM
+  const obs = new MutationObserver(function () {
+    applyAppZoom();
+    if (archZoom !== 1.0) applySvgZoom("arch");
+    if (wfZoom !== 1.0) applySvgZoom("wf");
+  });
+  window.addEventListener("DOMContentLoaded", function () {
+    applyAppZoom();
+    obs.observe(document.body, { childList: true, subtree: true });
+  });
+  setTimeout(applyAppZoom, 350);
+})();
+</script>
 """
 
 
@@ -7080,65 +7470,90 @@ def build_gradio_app():
         ) or '<div style="padding:16px;color:#64748b;font-size:13px;">No leads recorded yet. Click "Run Live E2E Demo (Supabase)" below.</div>'
 
         return f"""
-        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:18px;">
-            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
-              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Total Leads</div>
-              <div style="font-size:26px;font-weight:800;color:#111827;margin-top:4px;">{total}</div>
+        <div style="font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+          <div class="sf-kpi-grid">
+            <div class="sf-kpi-card">
+              <div class="sf-kpi-label">Total Leads</div>
+              <div class="sf-kpi-value">{total}</div>
+              <div class="sf-kpi-sub">Synced in {escape(db_now['backend'])}</div>
             </div>
-            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
-              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Hot Accounts</div>
-              <div style="font-size:26px;font-weight:800;color:#2563eb;margin-top:4px;">{hot}</div>
+            <div class="sf-kpi-card">
+              <div class="sf-kpi-label">Hot Accounts</div>
+              <div class="sf-kpi-value" style="color:#111827;">{hot}</div>
+              <div class="sf-kpi-sub">High-intent AI BANT prospects</div>
             </div>
-            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
-              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Emails Sent</div>
-              <div style="font-size:26px;font-weight:800;color:#059669;margin-top:4px;">{emails_sent}</div>
+            <div class="sf-kpi-card">
+              <div class="sf-kpi-label">Emails Sent</div>
+              <div class="sf-kpi-value" style="color:#059669;">{emails_sent}</div>
+              <div class="sf-kpi-sub">Transport: {escape(smtp_now.get('transport','sandbox').upper())}</div>
             </div>
-            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
-              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Pipeline Value</div>
-              <div style="font-size:26px;font-weight:800;color:#111827;margin-top:4px;">${pipeline_val:,.0f}</div>
+            <div class="sf-kpi-card">
+              <div class="sf-kpi-label">Pipeline Value</div>
+              <div class="sf-kpi-value">${pipeline_val:,.0f}</div>
+              <div class="sf-kpi-sub">Active verified ARR funnel</div>
             </div>
-            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
-              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Active Stack</div>
-              <div style="font-size:13px;font-weight:700;color:#111827;margin-top:6px;">{escape(db_now['backend'])}<br><span style="color:#059669;">AI: {escape(ai_now)} · Verify: {escape(abs_now)}</span><br><span style="color:#2563eb;">Mail: {escape(smtp_now.get('transport','sandbox').upper())}</span></div>
+            <div class="sf-kpi-card">
+              <div class="sf-kpi-label">Cloud Runtime</div>
+              <div style="font-size:12.5px;font-weight:700;color:#111827;margin-top:6px;line-height:1.5;">
+                {escape(db_now['backend'])}<br>
+                <span style="color:#059669;">AI: {escape(ai_now)} · Verify: {escape(abs_now)}</span><br>
+                <span style="color:#2563eb;">Mail: {escape(smtp_now.get('transport','sandbox').upper())}</span>
+              </div>
             </div>
           </div>
 
-          <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:18px;">
-            <div style="font-size:11px;font-weight:800;color:#111827;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:10px;">Cloud Verification &amp; Automation Architecture</div>
-            <svg viewBox="0 0 920 110" width="100%" height="110" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cloud Architecture">
-              <defs><marker id="arch-arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="#111827"/></marker></defs>
-              <rect x="8" y="20" width="136" height="68" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
-              <text x="76" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">1. Gradio UI</text>
-              <text x="76" y="66" text-anchor="middle" font-size="9.5" fill="#475569">Lead Intake</text>
-              <line x1="144" y1="54" x2="178" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
-              <rect x="182" y="20" width="152" height="68" rx="10" fill="#f8fafc" stroke="#2563eb" stroke-width="1.6"/>
-              <text x="258" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">2. Verify Gate</text>
-              <text x="258" y="66" text-anchor="middle" font-size="9.5" fill="#475569">Email+Phone+DNS/MX</text>
-              <line x1="334" y1="54" x2="368" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
-              <rect x="372" y="20" width="144" height="68" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
-              <text x="444" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">3. AI BANT ({escape(ai_now)})</text>
-              <text x="444" y="66" text-anchor="middle" font-size="9.5" fill="#475569">Reject Fake (422)</text>
-              <line x1="516" y1="54" x2="550" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
-              <rect x="554" y="20" width="144" height="68" rx="10" fill="#f8fafc" stroke="#059669" stroke-width="1.6"/>
-              <text x="626" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">4. n8n Cloud</text>
-              <text x="626" y="66" text-anchor="middle" font-size="9.5" fill="#475569">WF-01..03 Webhooks</text>
-              <line x1="698" y1="54" x2="732" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
-              <rect x="736" y="20" width="174" height="68" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
-              <text x="823" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">5. DB + SendGrid</text>
-              <text x="823" y="66" text-anchor="middle" font-size="9.5" fill="#475569">{escape(db_now['backend'])}</text>
-            </svg>
+          <div class="sf-card">
+            <div class="sf-card-header">
+              <div>
+                <div class="sf-card-title">Cloud Verification &amp; Automation Architecture</div>
+                <div style="font-size:11.5px;color:#6b7280;margin-top:2px;">Use Zoom In / Out / Fit or Ctrl+Scroll to inspect stages cleanly on any screen.</div>
+              </div>
+              <div class="sf-zoom-bar" role="group" aria-label="Architecture diagram zoom controls">
+                <button type="button" class="sf-zoom-btn" data-zoom-target="arch" data-zoom-action="out" title="Zoom out diagram">−</button>
+                <span class="sf-zoom-readout" data-zoom-readout="arch">100%</span>
+                <button type="button" class="sf-zoom-btn" data-zoom-target="arch" data-zoom-action="in" title="Zoom in diagram">+</button>
+                <button type="button" class="sf-zoom-btn sf-zoom-fit" data-zoom-target="arch" data-zoom-action="fit" title="Fit diagram to width">Fit</button>
+                <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="arch" data-zoom-action="reset" title="Reset diagram zoom">Reset</button>
+              </div>
+            </div>
+            <div class="sf-pannable" data-zoom-container="arch" style="width:100%;overflow:auto;-webkit-overflow-scrolling:touch;">
+              <svg class="sf-arch-svg" data-base-width="920" data-base-height="112" viewBox="0 0 920 112" width="920" height="112" style="width:100%;max-width:920px;height:auto;display:block;margin:0 auto;" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cloud Architecture">
+                <defs><marker id="arch-arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="#111827"/></marker></defs>
+                <rect x="8" y="20" width="136" height="70" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
+                <text x="76" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111827">1. Gradio UI</text>
+                <text x="76" y="67" text-anchor="middle" font-size="9.5" fill="#475569">Lead Intake Form</text>
+                <line x1="144" y1="55" x2="178" y2="55" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+                <rect x="182" y="20" width="152" height="70" rx="10" fill="#f8fafc" stroke="#111827" stroke-width="1.6"/>
+                <text x="258" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111827">2. Verify Gate</text>
+                <text x="258" y="67" text-anchor="middle" font-size="9.5" fill="#475569">Email+Phone+DNS/MX</text>
+                <line x1="334" y1="55" x2="368" y2="55" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+                <rect x="372" y="20" width="144" height="70" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
+                <text x="444" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111827">3. AI BANT ({escape(ai_now)})</text>
+                <text x="444" y="67" text-anchor="middle" font-size="9.5" fill="#dc2626">Block Fakes (422)</text>
+                <line x1="516" y1="55" x2="550" y2="55" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+                <rect x="554" y="20" width="144" height="70" rx="10" fill="#f8fafc" stroke="#059669" stroke-width="1.6"/>
+                <text x="626" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111827">4. n8n Cloud</text>
+                <text x="626" y="67" text-anchor="middle" font-size="9.5" fill="#475569">WF-01..03 Webhooks</text>
+                <line x1="698" y1="55" x2="732" y2="55" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+                <rect x="736" y="20" width="174" height="70" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
+                <text x="823" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111827">5. DB + Live Email</text>
+                <text x="823" y="67" text-anchor="middle" font-size="9.5" fill="#475569">{escape(db_now['backend'])}</text>
+              </svg>
+            </div>
           </div>
 
-          <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-            <div style="padding:12px 16px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:12px;font-weight:800;color:#111827;text-transform:uppercase;letter-spacing:0.05em;">Recent Leads Processed</div>
+          <div class="sf-card" style="padding:0;overflow:hidden;">
+            <div style="padding:12px 16px;background:#f8fafc;border-bottom:1px solid #e5e7eb;display:flex;justify-content:space-between;align-items:center;">
+              <span class="sf-card-title">Recent Leads Processed</span>
+              <span style="font-size:11px;color:#6b7280;font-weight:600;">Latest 5 records</span>
+            </div>
             {feed_rows}
           </div>
         </div>
         """
 
     with gr.Blocks(
-        title="SalesFlow n8n — IIT Jammu Summer School 2026 | Vinay Bhardwaj"
+        title="SalesFlow n8n — IIT Jammu Summer School 2026 | Vinay Bhardwaj",
     ) as demo:
         gr.HTML(f"<style>{CSS}</style>", elem_id="ops-css")
 
@@ -7158,6 +7573,12 @@ def build_gradio_app():
             <span>{escape(runtime_label)}</span>
           </div>
           <nav class="ops-topbar-nav" aria-label="Quick links">
+            <div class="sf-zoom-bar" role="group" aria-label="Page zoom controls" title="UI Zoom (Alt+= / Alt+- / Alt+0)">
+              <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="out" title="Zoom out page (Alt+-)" aria-label="Zoom out">−</button>
+              <span class="sf-zoom-readout" data-zoom-readout="app">100%</span>
+              <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="in" title="Zoom in page (Alt+=)" aria-label="Zoom in">+</button>
+              <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="app" data-zoom-action="reset" title="Reset zoom to 100% (Alt+0)">Reset</button>
+            </div>
             <a href="{escape(n8n_public)}" target="_blank" rel="noreferrer">Open n8n</a>
             <a href="/docs">API reference</a>
             {deploy_chip if space_url else ''}
@@ -7191,12 +7612,12 @@ def build_gradio_app():
         with gr.Row(elem_id="executive-actions-bar"):
             with gr.Column(scale=5):
                 with gr.Row():
-                    quick_ingest_btn = gr.Button("Ingest Enterprise Demo Lead", variant="primary", scale=1, elem_classes=["action-btn-primary"])
+                    quick_ingest_btn = gr.Button("Ingest Incoming Prospect", variant="primary", scale=1, elem_classes=["action-btn-primary"])
                     quick_health_btn = gr.Button("Check System Health", variant="secondary", scale=1, elem_classes=["action-btn-secondary"])
             with gr.Column(scale=7):
-                quick_action_status = gr.HTML("""
-                <div style="font-size:12px; color:#475569; font-style:italic; padding-top:8px;">
-                    Parallel Async Ingestion Gateway ready · Click above to simulate real-time enterprise lead intake into SQLite WAL.
+                quick_action_status = gr.HTML(f"""
+                <div style="font-size:12px; color:#4b5563; padding-top:8px;">
+                    Ingestion Gateway ready · Connected to <strong>{escape(db_info['backend'])}</strong> · Use top-right Zoom (− / +) or Ctrl+Scroll on diagrams.
                 </div>
                 """)
 
@@ -7226,24 +7647,25 @@ def build_gradio_app():
 
             with gr.Tabs(elem_id="main-nav-tabs", selected="mod-demo") as main_nav_tabs:
 
-                    # ── MODULE 0: LIVE CONFERENCE DEMO DASHBOARD ────────────
-                    with gr.TabItem("Live Demo Dashboard", id="mod-demo"):
+                    # ── MODULE 0: LIVE OPERATIONS OVERVIEW ──────────────────
+                    with gr.TabItem("Operations Overview", id="mod-demo"):
                         gr.HTML("""
-                        <div style="background:#ffffff;border:1.5px solid #111827;border-radius:12px;padding:16px 22px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                        <div style="background:#ffffff;border:1px solid #111827;border-radius:12px;padding:16px 22px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
                           <div>
-                            <div style="font-size:11px;font-weight:800;color:#2563eb;text-transform:uppercase;letter-spacing:0.06em;">IIT Jammu Summer School 2026 · Vinay Bhardwaj</div>
-                            <div style="font-size:19px;font-weight:800;color:#111827;margin-top:2px;">Live Real-Lead Verification &amp; Cloud Automation Dashboard</div>
-                            <div style="font-size:13px;color:#475569;margin-top:3px;">Real-time metrics, multi-layer verification gate, n8n workflow bridge, and CRM persistence.</div>
+                            <div style="font-size:11px;font-weight:800;color:#111827;text-transform:uppercase;letter-spacing:0.08em;">IIT Jammu Summer School 2026 · Vinay Bhardwaj</div>
+                            <div style="font-size:19px;font-weight:800;color:#111827;margin-top:3px;">Real-Time Lead Verification &amp; Cloud Automation Overview</div>
+                            <div style="font-size:13px;color:#4b5563;margin-top:3px;">Live database metrics, multi-layer email/phone/DNS verification gate, n8n orchestration, and CRM persistence.</div>
                           </div>
                           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                            <span class="status-pill success">REAL VERIFICATION GATE</span>
-                            <span class="status-pill info">ZERO-LOCALHOST READY</span>
+                            <span class="status-pill success">PRODUCTION VERIFICATION GATE</span>
+                            <span class="status-pill info">CLOUD POSTGRESQL + HTTPS MAIL</span>
                           </div>
                         </div>
                         """)
                         with gr.Row():
-                            demo_run_btn = gr.Button("Run Live E2E Demo (Supabase Real Lead)", variant="primary", scale=2)
-                            demo_refresh_btn = gr.Button("Refresh Live Dashboard", variant="secondary", scale=1)
+                            demo_run_btn = gr.Button("Verify & Qualify Incoming Prospect (Live)", variant="primary", scale=2)
+                            demo_fake_btn = gr.Button("Run Invalid Lead Rejection Check (422)", variant="secondary", scale=2)
+                            demo_refresh_btn = gr.Button("Refresh Live Telemetry", variant="secondary", scale=1)
                         demo_board_html = gr.HTML(_render_live_demo_dashboard_html())
                         demo_live_summary = gr.HTML(value="")
                         demo_live_trace = gr.Markdown(value="")
@@ -7261,7 +7683,25 @@ def build_gradio_app():
                                 "$50,000 ARR",
                                 "https://supabase.com",
                                 "Conference live end-to-end verification demonstration",
-                                custom_phone="+1-415-890-1234",
+                                custom_phone="+1-650-253-0000",
+                                send_real_email=False,
+                                progress=progress,
+                            )
+                            return _render_live_demo_dashboard_html(), summary_card, trace, payload_md
+
+                        def _run_conference_fake_demo(progress=gr.Progress()):
+                            trace, payload_md, summary_card = verify_and_run_real_lead(
+                                "WF-01",
+                                "— Enter manually —",
+                                "Fake Tester",
+                                "FakeEmail Corp",
+                                "test@fakeemail.xyz",
+                                "Unknown",
+                                "Software",
+                                "$0",
+                                "http://fakeemail.xyz",
+                                "Conference live fake-lead rejection gate demonstration",
+                                custom_phone="1234567890",
                                 send_real_email=False,
                                 progress=progress,
                             )
@@ -7269,6 +7709,10 @@ def build_gradio_app():
 
                         demo_run_btn.click(
                             fn=_run_conference_live_demo,
+                            outputs=[demo_board_html, demo_live_summary, demo_live_trace, demo_live_json],
+                        )
+                        demo_fake_btn.click(
+                            fn=_run_conference_fake_demo,
                             outputs=[demo_board_html, demo_live_summary, demo_live_trace, demo_live_json],
                         )
                         demo_refresh_btn.click(
@@ -9201,6 +9645,7 @@ if __name__ == "__main__":
         server_port=7860,
         theme=THEME,
         css=CSS,
+        head=HEAD,
         share=share,
         show_error=True,
     )

@@ -150,7 +150,7 @@ def start_gradio(port: int = 7860, share: bool = False):
     import sys
     sys.path.insert(0, os.path.join(ROOT, 'Tab2_SalesAI_Agents', 'src'))
     
-    from gradio_app import build_gradio_app, THEME, CSS
+    from gradio_app import build_gradio_app, THEME, CSS, HEAD
     app = build_gradio_app()
     app.queue(default_concurrency_limit=20, max_size=2000)
     app.launch(
@@ -158,6 +158,7 @@ def start_gradio(port: int = 7860, share: bool = False):
         server_port=port,
         theme=THEME,
         css=CSS,
+        head=HEAD,
         share=share,
         show_error=True,
         inbrowser=False

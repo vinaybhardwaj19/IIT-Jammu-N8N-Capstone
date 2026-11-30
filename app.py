@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents", "src"))
 
 # Import API server and Gradio UI builder
 from api_server import app as fastapi_app
-from gradio_app import build_gradio_app, THEME, CSS
+from gradio_app import build_gradio_app, THEME, CSS, HEAD
 
 # Build Gradio Blocks demo
 demo = build_gradio_app()
@@ -49,6 +49,7 @@ app = gr.mount_gradio_app(
     path="/",
     theme=THEME,
     css=CSS,
+    head=HEAD,
     allowed_paths=[
         os.path.join(ROOT, "screenshots"),
         os.path.join(ROOT, "Tab1_SalesFlow_N8N"),
