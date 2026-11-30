@@ -9,6 +9,7 @@ Provides:
 Zero API dependencies, zero network calls, instant execution.
 """
 
+import html as html_lib
 import math
 import re
 from typing import Dict, Any, List, Optional
@@ -167,11 +168,11 @@ def generate_kanban_board_html() -> str:
         for ld in col_leads:
             score = int(ld.get("composite_score", 0) or 0)
             val = parse_lead_deal_value(ld)
-            lead_id = ld.get("lead_id", "LEAD-000")
-            company = ld.get("company", "Unknown Corp")
-            name = ld.get("full_name", "Unknown Contact")
-            role = ld.get("role", "Prospect")
-            industry = ld.get("industry", "")
+            lead_id = html_lib.escape(str(ld.get("lead_id", "LEAD-000")), quote=True)
+            company = html_lib.escape(str(ld.get("company", "Unknown Corp")), quote=True)
+            name = html_lib.escape(str(ld.get("full_name", "Unknown Contact")), quote=True)
+            role = html_lib.escape(str(ld.get("role", "Prospect")), quote=True)
+            industry = html_lib.escape(str(ld.get("industry", "")), quote=True)
             phone = ld.get("phone", "")
 
             # Probability calculation
@@ -194,7 +195,7 @@ def generate_kanban_board_html() -> str:
                 "Hot": ("#fef2f2", "#dc2626", "#fecaca", "HOT"),
                 "Warm": ("#eff6ff", "#2563eb", "#bfdbfe", "WARM"),
                 "Cold": ("#f8fafc", "#475569", "#e2e8f0", "COLD")
-            }.get(temp, ("#f8fafc", "#64748b", "#e2e8f0", str(temp).upper()))
+            }.get(temp, ("#f8fafc", "#64748b", "#e2e8f0", html_lib.escape(str(temp).upper(), quote=True)))
 
             # BANT Score bar color gradient (Static)
             if score >= 70:

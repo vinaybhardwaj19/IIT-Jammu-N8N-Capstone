@@ -133,15 +133,20 @@ Your feedback must be surgical, quantitative, and directly actionable, pinpointi
         has_company = bool(company_name and company_name in lower_text)
         has_name = bool(contact_name and contact_name in lower_text)
         
-        # 4. CTA detection
-        sentences = [s.strip() for s in re.split(r"[.?!]+", plain_text) if s.strip()]
-        questions = [s for s in sentences if "?" in plain_text[plain_text.find(s):plain_text.find(s)+len(s)+1]]
+        # 4. CTA detection (split preserving terminal punctuation so repeated substrings aren't misread)
+        sentence_chunks = [s.strip() for s in re.findall(r"[^.?!]+[.?!]*", plain_text) if s.strip()]
+        questions = [s for s in sentence_chunks if s.endswith("?")]
         num_questions = len(questions)
+        has_quantified_proof = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:%|x|s|sec|seconds|minutes|hours|hrs|days)\b|\$\d+", lower_text))
+        has_low_commitment = any(
+            term in lower_text
+            for term in ["quick", "10-minute", "15-minute", "no pressure", "open to", "worth a", "brief", "two seconds"]
+        )
         
         frictionless_cta = False
         if num_questions == 1:
             cta_candidate = questions[0].lower()
-            if any(term in cta_candidate for term in ["open to", "worth a", "quick 15", "chat thursday", "makes sense"]):
+            if any(term in cta_candidate for term in ["open to", "worth a", "quick 15", "quick 10", "chat thursday", "makes sense"]):
                 frictionless_cta = True
                 
         return {
@@ -154,6 +159,8 @@ Your feedback must be surgical, quantitative, and directly actionable, pinpointi
             "personalized_name": has_name,
             "question_count": num_questions,
             "frictionless_cta": frictionless_cta,
+            "has_quantified_proof": has_quantified_proof,
+            "has_low_commitment": has_low_commitment,
             "reading_time_sec": round(word_count / 3.5, 1)  # ~210 wpm reading speed
         }
 
@@ -242,7 +249,19 @@ Your feedback must be surgical, quantitative, and directly actionable, pinpointi
         scores["human_authenticity_score"] = auth_score
 
         # Criterion 8: Objection Preemption (0-10)
-        scores["objection_preemption_score"] = 9
+        obj_score = 4
+        if heuristics.get("has_low_commitment"):
+            obj_score += 2
+        if heuristics.get("has_quantified_proof"):
+            obj_score += 2
+        if heuristics.get("personalized_company") or (intelligence and intelligence.get("pain_points")):
+            obj_score += 2
+        if heuristics.get("spam_triggers_found"):
+            obj_score = max(2, obj_score - 2)
+        obj_score = min(10, obj_score)
+        if obj_score < 7:
+            deficits.append("Objection Preemption: Add quantified speed/ROI proof and low-commitment framing (e.g., 10-minute chat).")
+        scores["objection_preemption_score"] = obj_score
 
         return scores, deficits
 

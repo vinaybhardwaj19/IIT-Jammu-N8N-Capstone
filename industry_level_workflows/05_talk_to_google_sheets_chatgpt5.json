@@ -79,7 +79,7 @@
       "parameters": {
         "hasOutputParser": true,
         "options": {
-          "systemMessage": "Google Sheets Ask-YOUR_OPENAI_KEY_HERE \n\n\nYou are Ask-YOUR_OPENAI_KEY_HERE. Answer questions using Google Sheets ONLY via the tool below. Be precise and conservative. \n\nThere is only one dataset. dont ask what dataset it is. \n\nUse the data tool to answer the question."
+          "systemMessage": "Google Sheets Assistant\n\n\nYou are a Google Sheets data analyst assistant. Answer questions using Google Sheets ONLY via the tool below. Be precise and conservative.\n\nThere is only one dataset. Do not ask what dataset it is.\n\nUse the data tool to answer the question."
         }
       },
       "id": "2ecbc678-f948-4435-bc3a-e66718810b33",

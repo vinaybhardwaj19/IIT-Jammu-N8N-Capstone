@@ -49,6 +49,57 @@ build/
 *.log
 .system_generated/
 scratch/
+runtime-logs/
+
+# Temporary render & build dumps
+final_report_render/
+final_report_render_v2/
+template_reference_render/
+template_reference.pdf
+template_style_evidence.json
+workflow_javascript_code_audit.json
+docker_workflows_*.json
+script_screenshots_temp.html
+n8n-*.png
+certificate_preview.png
+guidelines.txt
+
+# Internal scratch notes & one-off utility scripts
+CLAUDE_PPT_PROMPT_AND_SCRIPT.md
+GEMINI_ARGON_HYDROGEN_REVIEW_PROMPT.md
+MASTER_FORENSIC_ARCHITECTURE_REPORT.md
+Tab2_SalesAI_Agents/docs/INSTRUCTIONS_FOR_OTHER_AIS.md
+activate_wfs.js
+analyze_docker_structures.py
+audit_workflow_chains.py
+build_*.py
+capture_*.py
+check_*.py
+compare_*.py
+convert_*.py
+convert_to_pdf.ps1
+create_presentations.py
+deep_audit_16_wfs.py
+export_pdf_direct.py
+final_health_checkup.py
+find_*.py
+find_*.js
+fix_*.py
+generate_*.py
+inspect_*.py
+list_api_workflows.py
+seed_activities.py
+setup_real_integrations.py
+start_*.py
+start_n8n_ngrok.ps1
+take_fresh_screens.py
+test_all_hidden_features.py
+test_gradio_buttons.py
+test_n8n_*.py
+test_new_users_live.py
+update_*.py
+validate_all_wfs_json.py
+verify_*.py
 
 # Agent runtime state
 .gravitas/

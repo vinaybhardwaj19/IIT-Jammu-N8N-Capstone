@@ -20,7 +20,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONIOENCODING=utf-8 \
     PORT=7860 \
-    WEB_CONCURRENCY=4
+    WEB_CONCURRENCY=1
 
 # Copy dependency definition
 COPY requirements.txt .

@@ -83,7 +83,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Send Manager Review Request Notification with One-Click HITL Link\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    manager_review_sent: true,\n    hitl_gate_url: `http://localhost:7860/`\n  }\n}];"
+        "jsCode": "// Send Manager Review Request Notification with One-Click HITL Link\nconst lead = $input.item.json;\nconst appBase = ($env.APP_URL || 'http://localhost:7860').replace(/\\/+$/, '');\nreturn [{\n  json: {\n    ...lead,\n    manager_review_sent: true,\n    hitl_gate_url: `${appBase}/`\n  }\n}];"
       },
       "id": "gmail-node-005a",
       "name": "Gmail: Send for Manager Approval",

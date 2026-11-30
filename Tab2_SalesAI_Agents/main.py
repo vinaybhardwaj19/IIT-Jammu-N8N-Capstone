@@ -31,6 +31,8 @@ from salesai_agents.email_writer_agent import EmailWriterAgent
 from salesai_agents.objection_crm_agents import ObjectionHandlerAgent
 from salesai_agents.crm_manager_agent import CRMManagerAgent
 from salesai_agents.meeting_coordinator_agent import MeetingCoordinatorAgent
+from salesai_agents.outreach_evaluator_agent import OutreachEvaluatorAgent
+from tools.crm_database import generate_lead_id, create_approval_request
 
 OPENAI_AGENT_MODEL = os.getenv("OPENAI_AGENT_MODEL", "gpt-4.1-mini")
 
@@ -90,6 +92,7 @@ class SalesAIOrchestrator:
         self.objection_agent = ObjectionHandlerAgent()
         self.crm_agent = CRMManagerAgent()
         self.meeting_agent = MeetingCoordinatorAgent()
+        self.evaluator_agent = OutreachEvaluatorAgent()
         
         cprint("✅ All 6 agents initialized successfully!\n", Colors.GREEN)
         
@@ -153,7 +156,16 @@ class SalesAIOrchestrator:
         email = email_result.get("email", {})
         cprint(f"\n  📧 Subject A: {email.get('subject_line_a', 'N/A')}", Colors.CYAN)
         cprint(f"  📧 Subject B: {email.get('subject_line_b', 'N/A')}", Colors.CYAN)
-        cprint(f"  📊 Est. Reply Rate: {email.get('estimated_reply_rate', 'N/A')}", Colors.YELLOW)
+
+        # ── Step 3b: Evaluate Outreach ────────────────────────────
+        eval_result = self.evaluator_agent.run({
+            "email_body": email.get("email_body", email.get("plain_text_version", "")),
+            "subject_line": email.get("subject_line_a", ""),
+            "lead": lead,
+            "intelligence": intelligence,
+        })
+        results["evaluation"] = eval_result
+        cprint(f"  📊 Audit Score: {eval_result.get('total_score')}/100 ({eval_result.get('verdict')})", Colors.YELLOW)
         
         # ── Step 4: Meeting Coordination ──────────────────────────
         print_section("STEP 4/5: 📅 Meeting Coordinator Agent")
@@ -171,20 +183,33 @@ class SalesAIOrchestrator:
         cprint(f"\n  📅 Proposed Time: {proposed_times[0] if proposed_times else 'Ask the prospect for suitable times'}", Colors.CYAN)
         cprint(f"  🔗 Booking Link: {meeting_result.get('booking_link') or 'No calendar booking provider configured'}", Colors.CYAN)
 
-        # ── Step 5: Log to CRM ────────────────────────────────────
+        # ── Step 5: Log to CRM & HITL Gate ────────────────────────
         print_section("STEP 5/5: 📋 CRM Manager Agent")
         crm_result = self.crm_agent.run({
             "action": "log_lead",
             "data": {
                 **lead,
                 **qual,
-                "lead_id": lead.get("lead_id", f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S')}"),
+                "lead_id": lead.get("lead_id") or generate_lead_id(),
                 "pipeline_stage": "Qualified - Meeting Proposed",
                 "email_drafted": True,
                 "meeting_proposed": True
             }
         })
         results["crm"] = crm_result
+        if temp == "Hot" or int(score or 0) >= 70:
+            results["hitl_approval"] = create_approval_request(
+                item_type="cold_email",
+                title=f"Outreach Approval — {lead.get('company')} ({email.get('subject_line_a', 'Cold Outreach')})",
+                ai_draft=email.get("plain_text_version") or email.get("email_body", ""),
+                lead_id=crm_result.get("lead_id"),
+                lead_name=lead.get("full_name", ""),
+                lead_company=lead.get("company", ""),
+                lead_email=lead.get("email", ""),
+                deal_amount=qual.get("estimated_deal_size") or "$45,000",
+                ai_confidence_score=int(eval_result.get("total_score", 85) or 85),
+            )
+            cprint(f"  🛡️  HITL Approval Queued: {results['hitl_approval']['approval_token']}", Colors.YELLOW)
         cprint(f"\n  ✅ Lead logged to CRM: {crm_result.get('lead_id')}", Colors.GREEN)
         
         # ── Summary ───────────────────────────────────────────────

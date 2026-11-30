@@ -194,8 +194,8 @@ try:
             for branches in outputs.values():
                 for branch in branches:
                     assert all(edge.get("node") in node_names for edge in branch)
-    assert total_nodes in (50, 56, 58, 70), f"Expected 50, 56, 58, or 70 nodes, found {total_nodes}"
-    wf02 = workflows["02 - AI Lead Scoring & Qualification"]
+    assert total_nodes in (50, 56, 58, 70, 72), f"Expected 50, 56, 58, 70, or 72 nodes, found {total_nodes}"
+    wf02 = workflows["02 - AI Lead Scoring & Qualification (SalesFlow)"]
     assert any(edge.get("node") == "Webhook Response"
                for branches in wf02["connections"]["Google Sheets: Add to Nurture List"]["main"]
                for edge in branches), "WF-02 nurture branch must return a webhook response"
@@ -204,7 +204,7 @@ try:
     assert wf05_edges["IF: Approved?"]["main"][0][0]["node"] == "Gmail: Send Proposal to Prospect"
     assert wf05_edges["Gmail: Send Proposal to Prospect"]["main"][0][0]["node"] == "Postgres: Update Status to Proposal Sent"
     assert wf05_edges["Postgres: Update Status to Proposal Sent"]["main"][0][0]["node"] == "Webhook Response"
-    print(f"[OK] Tab 1: Six workflow JSONs, 50 nodes, and webhook response branches validated")
+    print(f"[OK] Tab 1: Six workflow JSONs, {total_nodes} nodes, and webhook response branches validated")
 except Exception as e:
     errors.append(f"N8N Workflows: {e}")
     print(f"[FAIL] N8N Workflows: {e}")
@@ -226,14 +226,14 @@ try:
     }
     for wf_id in ("WF-01", "WF-02", "WF-03", "WF-04", "WF-05", "WF-06"):
         log, j_trace, summ = simulate_n8n_workflow(wf_choice=wf_id, **synthetic_lead)
-        assert "LOCAL_JSON_SIMULATION" in log and "synthetic-lead@example.com" in log
-        assert "no external side effects occurred" in summ
-        trace_json = log.split("```json\n", 1)[1].split("\n```", 1)[0]
+        assert "LOCAL IN-MEMORY ENGINE (ZERO SIDE EFFECTS)" in log and "synthetic-lead@example.com" in log
+        assert "Sandbox Safe (Zero Side Effects)" in summ
+        trace_json = j_trace.split("```json\n", 1)[1].split("\n```", 1)[0]
         result = json.loads(trace_json)
         assert result["side_effects"]["n8n_webhook_called"] is False
         simulated_nodes += result["nodes_simulated"]
-    assert simulated_nodes in (50, 56, 58, 70), f"Expected 50, 56, 58, or 70 simulated nodes, found {simulated_nodes}"
-    print("[OK] Tab 1: Six local workflow traces simulated safely (50 nodes; no live webhook calls)", flush=True)
+    assert simulated_nodes in (50, 56, 58, 70, 72), f"Expected 50, 56, 58, 70, or 72 simulated nodes, found {simulated_nodes}"
+    print(f"[OK] Tab 1: Six local workflow traces simulated safely ({simulated_nodes} nodes; no live webhook calls)", flush=True)
 except Exception as e:
     errors.append(f"Tab 1 Simulator: {e}")
     print(f"[FAIL] Tab 1 Simulator: {e}", flush=True)

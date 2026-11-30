@@ -14,8 +14,12 @@ import json
 import time
 import uuid
 import re
+import logging
+import secrets
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Tuple, Optional
+
+logger = logging.getLogger(__name__)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents"))
@@ -26,7 +30,7 @@ from tools.crm_database import (
     update_lead_stage, log_activity, estimate_deal_amount
 )
 from tools.email_sender import send_email, get_smtp_config
-from salesai_agents.base import call_ai
+from salesai_agents.base import call_ai, get_last_ai_meta
 
 WORKFLOWS_DIR = os.path.join(ROOT, "Tab1_SalesFlow_N8N", "workflows")
 INDUSTRY_DIR = os.path.join(ROOT, "industry_level_workflows")
@@ -56,7 +60,7 @@ WORKFLOW_FILES = {
 
 # In-memory rate limiter protecting public demo instances
 _RATE_LIMIT_CACHE: Dict[str, List[float]] = {}
-MAX_DEMO_RUNS_PER_HOUR = 3
+MAX_DEMO_RUNS_PER_HOUR = 25
 RATE_WINDOW_SECONDS = 3600
 
 def check_rate_limit(client_id: str = "default_session", custom_api_key: Optional[str] = None) -> Tuple[bool, str]:
@@ -87,15 +91,20 @@ def check_rate_limit(client_id: str = "default_session", custom_api_key: Optiona
 def sanitize_lead_input(lead_input: Dict[str, Any]) -> Dict[str, Any]:
     """
     Defensively sanitize public payloads against SQL injection, XSS tags,
-    and corrupted null bytes while preserving business data fidelity.
+    event handlers, and corrupted null bytes while preserving business data fidelity.
     """
     clean = {}
     sql_patterns = re.compile(r"(--|;|\b(DROP|ALTER|TRUNCATE|DELETE|INSERT|UPDATE|UNION|SELECT)\b)", re.IGNORECASE)
-    script_patterns = re.compile(r"<[^>]*script[^>]*>", re.IGNORECASE)
-    
+    script_block_patterns = re.compile(r"<\s*(script|iframe|object|embed|svg)[^>]*>.*?<\s*/\s*\1\s*>", re.IGNORECASE | re.DOTALL)
+    html_tag_patterns = re.compile(r"<[^>]*>", re.IGNORECASE)
+    event_handler_patterns = re.compile(r"\bon[a-z]+\s*=|javascript\s*:", re.IGNORECASE)
+
     for k, v in (lead_input or {}).items():
         if isinstance(v, str):
-            v_clean = script_patterns.sub("", v)
+            v_clean = v.replace("\x00", "")
+            v_clean = script_block_patterns.sub("", v_clean)
+            v_clean = html_tag_patterns.sub("", v_clean)
+            v_clean = event_handler_patterns.sub("", v_clean)
             if sql_patterns.search(v_clean) and k in ("full_name", "company", "role", "industry", "email"):
                 v_clean = sql_patterns.sub("[FILTERED]", v_clean)
             clean[k] = v_clean.strip()
@@ -206,10 +215,11 @@ def run_node_pipeline(
     """
     custom_key = session_config.get("api_key") if session_config else None
     
-    # 1. Enforce rate limiting for unauthenticated public demo users
-    allowed, rate_msg = check_rate_limit(client_id=client_id, custom_api_key=custom_key)
-    if not allowed:
-        raise RuntimeError(rate_msg)
+    # 1. Enforce rate limiting for unauthenticated public browser demo users (skip for authenticated live webhook calls)
+    if not is_live_webhook:
+        allowed, rate_msg = check_rate_limit(client_id=client_id, custom_api_key=custom_key)
+        if not allowed:
+            raise RuntimeError(rate_msg)
     
     # 2. Defensively sanitize public input payloads against SQLi and XSS
     lead_input = sanitize_lead_input(lead_input)
@@ -296,13 +306,15 @@ def run_node_pipeline(
         # 3. HUMAN-IN-THE-LOOP WAIT GATE (wait) — High Priority Check
         # ─────────────────────────────────────────────────────────────
         elif "wait" in tag or "hitl" in tag or "approval" in tag:
-            auth_token = f"HITL-AUTH-{state['lead_id'][-6:]}"
+            auth_token = f"HITL-AUTH-{secrets.token_hex(8).upper()}"
             state["hitl_token"] = auth_token
-            
+            hitl_enqueued = False
+            hitl_error = None
+
             # Enqueue real Human-in-the-Loop approval record in CRM database
             try:
                 from tools.crm_database import create_approval_request
-                create_approval_request(
+                created_hitl = create_approval_request(
                     item_type="proposal",
                     title=f"Commercial Enterprise Agreement — {state['company']} (${state['deal_amount']:,} ARR)",
                     ai_draft=f"# Commercial Enterprise Agreement\n\n**Client:** {state['company']}\n**Stakeholder:** {state['full_name']} ({state['email']})\n**Annual Contract Value:** ${state['deal_amount']:,}\n**Scope of Service:** Enterprise SalesFlow AI Orchestration Suite, Relational SQLite CRM Persistence, Multi-Touch Autonomous SDR Cadences.\n\n*Supervisory Guard: Awaiting human sign-off before client email dispatch.*",
@@ -315,11 +327,22 @@ def run_node_pipeline(
                     ai_confidence_score=int(state.get("bant_score", 92)),
                     approval_token=auth_token
                 )
-            except Exception:
-                pass
+                auth_token = created_hitl.get("approval_token", auth_token)
+                state["hitl_token"] = auth_token
+                hitl_enqueued = True
+            except Exception as exc:
+                hitl_error = str(exc)
+                logger.exception("Failed to enqueue HITL approval request for lead_id=%s", state.get("lead_id"))
 
             node_input = {"pause_condition": "Manager Approval Required", "approval_timeout_hours": 24}
-            node_output = {"approval_gate": "ARMED", "security_token": auth_token, "reviewer_role": "Sales Operations Director", "queue_status": "ENQUEUED_IN_HITL_CENTER"}
+            node_output = {
+                "approval_gate": "ARMED",
+                "security_token": auth_token,
+                "reviewer_role": "Sales Operations Director",
+                "queue_status": "ENQUEUED_IN_HITL_CENTER" if hitl_enqueued else "ENQUEUE_ERROR",
+            }
+            if hitl_error:
+                node_output["hitl_error"] = hitl_error
             detail_msg = f"🛡️ HITL Approval Checkpoint: Paused and enqueued into **Human Supervisory Center** with security token `{auth_token}`. Requires human manager sign-off before dispatch."
 
         # ─────────────────────────────────────────────────────────────
@@ -341,8 +364,14 @@ def run_node_pipeline(
                     state["stage"] = "Qualified"
                 elif wf_id == "WF-05":
                     state["stage"] = "Proposal Sent"
-                    
-                saved = upsert_lead(state)
+
+                crm_payload = {
+                    **state,
+                    "pipeline_stage": state["stage"],
+                    "composite_score": state.get("bant_score", state.get("initial_score")),
+                    "estimated_deal_size": f"${state['deal_amount']:,}" if state.get("deal_amount") else None,
+                }
+                saved = upsert_lead(crm_payload)
                 log_activity(
                     state["lead_id"],
                     f"n8n_{wf_id.lower()}_{n_name.lower().replace(' ', '_')[:25]}",
@@ -415,36 +444,95 @@ def run_node_pipeline(
         # ─────────────────────────────────────────────────────────────
         elif "openai" in tag or "ai:" in tag or "scoring" in tag or "qualification" in tag or "proposal" in tag:
             node_input = {"contact": state["full_name"], "company": state["company"], "budget": state["budget"], "role": state["role"], "notes": state["notes"]}
-            
-            # Execute AI analysis or smart fallback
-            prompt = f"Evaluate B2B sales lead for {state['company']}: Role: {state['role']}, Budget: {state['budget']}, Notes: {state['notes']}"
-            system = "You are an autonomous AI SDR engine scoring lead fit, BANT metrics, and intent."
+
+            def _try_parse_ai_json(raw_text: str) -> Dict[str, Any]:
+                if not raw_text:
+                    return {}
+                cleaned = raw_text.strip()
+                if "```" in cleaned:
+                    parts = cleaned.split("```")
+                    cleaned = parts[1].lstrip("json").strip() if len(parts) > 1 else cleaned
+                try:
+                    parsed = json.loads(cleaned)
+                    return parsed if isinstance(parsed, dict) else {}
+                except Exception:
+                    return {}
+
+            # Execute AI analysis (requesting structured JSON so AI outputs drive node state)
+            if wf_id == "WF-01":
+                prompt = (
+                    f"Evaluate B2B lead for {state['company']}: Role={state['role']}, Budget={state['budget']}, Notes={state['notes']}. "
+                    'Return JSON: {"initial_score": 0-100, "lead_temperature": "Hot|Warm|Cold", "intent": "...", "reasoning": "..."}'
+                )
+            elif wf_id == "WF-02":
+                prompt = (
+                    f"Score BANT (0-25 each) for {state['company']}: Role={state['role']}, Budget={state['budget']}, Notes={state['notes']}. "
+                    'Return JSON: {"budget_score": 0-25, "authority_score": 0-25, "need_score": 0-25, "timeline_score": 0-25, "composite_score": 0-100, "temperature": "Hot|Warm|Cold"}'
+                )
+            elif wf_id == "WF-04":
+                prompt = (
+                    f"Draft a concise personalized follow-up email for {state['full_name']} ({state['role']}) at {state['company']} ({state['industry']}). "
+                    'Return JSON: {"subject": "...", "body": "..."}'
+                )
+            elif wf_id == "WF-05":
+                prompt = (
+                    f"Draft an executive B2B proposal summary for {state['company']} (${state['deal_amount']:,} ARR). "
+                    'Return JSON: {"proposal_title": "...", "proposal_summary": "...", "value_prop": "..."}'
+                )
+            else:
+                live_stats_ctx = get_pipeline_stats()
+                prompt = (
+                    f"Summarize weekly RevOps pipeline intelligence for {live_stats_ctx.get('total_leads', 0)} leads "
+                    f"with total value {live_stats_ctx.get('total_value', '$0')}. "
+                    'Return JSON: {"executive_insight": "..."}'
+                )
+
+            system = "You are an autonomous AI SDR engine. Respond with valid JSON only."
+            ai_text = ""
+            ai_meta = {"provider": "deterministic", "fallback_mode": True}
             try:
                 ai_text = call_ai(prompt, system=system, temperature=0.2, api_key=custom_key)
-            except Exception:
+                ai_meta = get_last_ai_meta()
+            except Exception as exc:
+                logger.warning("AI call failed in workflow_node_engine (%s): %s", wf_id, exc)
                 ai_text = ""
-                
-            # Parse or compute structured scoring
+
+            ai_json = _try_parse_ai_json(ai_text)
+            is_live_ai = bool(ai_text and not ai_meta.get("fallback_mode") and not ai_json.get("fallback_mode"))
+            ai_mode_label = f"live_llm ({ai_meta.get('provider', 'ai')})" if is_live_ai else "deterministic_fallback"
+
+            # Apply parsed AI values when live AI responded cleanly, otherwise deterministic scoring
             if wf_id == "WF-01":
-                score = 85 if state["deal_amount"] >= 20000 else 65
-                temp = "Hot" if score >= 75 else "Warm"
+                default_score = 85 if state["deal_amount"] >= 20000 else 65
+                score = int(ai_json.get("initial_score") or default_score) if is_live_ai else default_score
+                score = max(0, min(100, score))
+                temp = str(ai_json.get("lead_temperature") or ("Hot" if score >= 75 else "Warm"))
                 state["initial_score"] = score
                 state["lead_temperature"] = temp
                 node_output = {
                     "initial_score": score,
                     "lead_temperature": temp,
-                    "intent": "High Commercial Intent",
-                    "reasoning": f"Senior buyer ({state['role']}) with verified budget of ${state['deal_amount']:,}."
+                    "intent": ai_json.get("intent") or "High Commercial Intent",
+                    "reasoning": ai_json.get("reasoning") or f"Senior buyer ({state['role']}) with verified budget of ${state['deal_amount']:,}.",
+                    "ai_mode": ai_mode_label,
                 }
-                detail_msg = f"AI Lead Analysis: Evaluated ICP profile. Generated initial score **{score}/100** ({temp.upper()})."
+                detail_msg = f"AI Lead Analysis ({ai_mode_label}): Evaluated ICP profile. Generated initial score **{score}/100** ({temp.upper()})."
 
             elif wf_id == "WF-02":
-                b_score = min(25, int(state["deal_amount"] / 3000) + 12)
-                a_score = 23 if any(t in state["role"].lower() for t in ["vp", "director", "head", "chief", "cto", "ceo"]) else 18
-                n_score = 22
-                t_score = 20
-                composite = b_score + a_score + n_score + t_score
-                temp = "Hot" if composite >= 75 else ("Warm" if composite >= 50 else "Cold")
+                b_default = min(25, int(state["deal_amount"] / 3000) + 12)
+                a_default = 23 if any(t in state["role"].lower() for t in ["vp", "director", "head", "chief", "cto", "ceo"]) else 18
+                n_default = 22
+                t_default = 20
+                if is_live_ai and ai_json.get("composite_score") is not None:
+                    b_score = int(ai_json.get("budget_score", b_default))
+                    a_score = int(ai_json.get("authority_score", a_default))
+                    n_score = int(ai_json.get("need_score", n_default))
+                    t_score = int(ai_json.get("timeline_score", t_default))
+                    composite = max(0, min(100, int(ai_json.get("composite_score", b_score + a_score + n_score + t_score))))
+                else:
+                    b_score, a_score, n_score, t_score = b_default, a_default, n_default, t_default
+                    composite = b_score + a_score + n_score + t_score
+                temp = str(ai_json.get("temperature") or ("Hot" if composite >= 75 else ("Warm" if composite >= 50 else "Cold")))
                 state["bant_score"] = composite
                 state["lead_temperature"] = temp
                 state["bant_breakdown"] = {"budget": b_score, "authority": a_score, "need": n_score, "timeline": t_score}
@@ -455,26 +543,71 @@ def run_node_pipeline(
                     "authority_score": a_score,
                     "need_score": n_score,
                     "timeline_score": t_score,
-                    "qualification_verdict": "Qualified Enterprise Opportunity" if composite >= 70 else "Nurture Track"
+                    "qualification_verdict": "Qualified Enterprise Opportunity" if composite >= 70 else "Nurture Track",
+                    "ai_mode": ai_mode_label,
                 }
-                detail_msg = f"AI BANT Evaluation: Scored Budget ({b_score}/25), Authority ({a_score}/25), Need ({n_score}/25), Timeline ({t_score}/25) -> Composite **{composite}/100** ({temp})."
+                detail_msg = f"AI BANT Evaluation ({ai_mode_label}): Scored Budget ({b_score}/25), Authority ({a_score}/25), Need ({n_score}/25), Timeline ({t_score}/25) -> Composite **{composite}/100** ({temp})."
 
             elif wf_id == "WF-04":
-                subject = f"Personalized sales intelligence for {state['company']}"
-                body = f"Hi {state['full_name'].split()[0]},\n\nI noticed {state['company']}'s growth in {state['industry']}. Our autonomous sales platform automates SDR qualification in under 2 seconds.\n\nWould you have 15 minutes this Thursday for a brief walkthrough?"
+                subject = (ai_json.get("subject") if is_live_ai else None) or f"Personalized sales intelligence for {state['company']}"
+                body = (ai_json.get("body") if is_live_ai else None) or (
+                    f"Hi {state['full_name'].split()[0]},\n\n"
+                    f"I noticed {state['company']}'s growth in {state['industry']}. Our autonomous sales platform automates SDR qualification in under 2 seconds.\n\n"
+                    "Would you have 15 minutes this Thursday for a brief walkthrough?"
+                )
                 state["followup_email"] = {"subject": subject, "body": body}
-                node_output = {"generated_subject": subject, "word_count": len(body.split()), "sentiment": "Professional / Consultative"}
-                detail_msg = f"AI Email Generation: Drafted personalized outreach touchpoint tailored to {state['industry']} pain points."
+                node_output = {"generated_subject": subject, "word_count": len(body.split()), "sentiment": "Professional / Consultative", "ai_mode": ai_mode_label}
+                detail_msg = f"AI Email Generation ({ai_mode_label}): Drafted personalized outreach touchpoint tailored to {state['industry']} pain points."
 
             elif wf_id == "WF-05":
-                proposal_summary = f"Commercial Proposal for {state['company']}: Enterprise SalesFlow AI License (${state['deal_amount']:,} ARR, 25 Seats, Unlimited Webhooks, Dedicated CSM)."
+                proposal_summary = (ai_json.get("proposal_summary") if is_live_ai else None) or (
+                    f"Commercial Proposal for {state['company']}: Enterprise SalesFlow AI License (${state['deal_amount']:,} ARR, 25 Seats, Unlimited Webhooks, Dedicated CSM)."
+                )
                 state["proposal_summary"] = proposal_summary
-                node_output = {"proposal_title": f"SalesFlow AI Proposal — {state['company']}", "value_prop": "3.8x Pipeline Acceleration", "contract_term": "12 Months"}
-                detail_msg = f"AI Proposal Architect: Drafted formal enterprise quote for **${state['deal_amount']:,}** with custom SLAs."
+                node_output = {
+                    "proposal_title": (ai_json.get("proposal_title") if is_live_ai else None) or f"SalesFlow AI Proposal — {state['company']}",
+                    "value_prop": (ai_json.get("value_prop") if is_live_ai else None) or "3.8x Pipeline Acceleration",
+                    "contract_term": "12 Months",
+                    "ai_mode": ai_mode_label,
+                }
+                detail_msg = f"AI Proposal Architect ({ai_mode_label}): Drafted formal enterprise quote for **${state['deal_amount']:,}** with custom SLAs."
 
-            else:  # WF-06
-                node_output = {"pipeline_revenue": "$845,000", "weighted_forecast": "$632,500", "top_performer": "Sarah Jenkins (142% to Quota)", "risk_deals_flagged": 2}
-                detail_msg = "AI Executive Intelligence: Synthesized weekly revenue trends, rep quota attainment, and deal velocity."
+            else:  # WF-06 — Real CRM Pipeline Intelligence from SQLite
+                stats = get_pipeline_stats()
+                all_leads = get_all_leads(limit=500)
+                total_rev = 0.0
+                weighted_rev = 0.0
+                risk_count = 0
+                rep_totals: Dict[str, float] = {}
+                for ld in all_leads:
+                    amt = estimate_deal_amount(ld.get("estimated_deal_size") or ld.get("budget")) or 0.0
+                    total_rev += amt
+                    prob = float(ld.get("deal_probability") or (ld.get("composite_score") or 50)) / 100.0
+                    weighted_rev += amt * min(1.0, max(0.05, prob))
+                    if int(ld.get("composite_score") or 0) < 50 or ld.get("lead_temperature") == "Cold":
+                        risk_count += 1
+                    rep = str(ld.get("assigned_to") or "Unassigned")
+                    if rep and rep != "Unassigned":
+                        rep_totals[rep] = rep_totals.get(rep, 0.0) + amt
+
+                top_rep = (
+                    f"{max(rep_totals, key=rep_totals.get)} (${rep_totals[max(rep_totals, key=rep_totals.get)]:,.0f} pipeline)"
+                    if rep_totals
+                    else "Unassigned Pool"
+                )
+                node_output = {
+                    "total_leads": stats.get("total_leads", len(all_leads)),
+                    "pipeline_revenue": f"${total_rev:,.0f}",
+                    "weighted_forecast": f"${weighted_rev:,.0f}",
+                    "top_performer": top_rep,
+                    "risk_deals_flagged": risk_count,
+                    "executive_insight": ai_json.get("executive_insight") if is_live_ai else f"Live SQLite rollup across {len(all_leads)} CRM leads.",
+                    "ai_mode": ai_mode_label,
+                }
+                detail_msg = (
+                    f"AI Executive Intelligence ({ai_mode_label}): Synthesized {len(all_leads)} live CRM deals "
+                    f"(${total_rev:,.0f} total, ${weighted_rev:,.0f} weighted forecast, {risk_count} at-risk)."
+                )
 
         # ─────────────────────────────────────────────────────────────
         # 9. IF & SWITCH ROUTING NODES (if / switch)

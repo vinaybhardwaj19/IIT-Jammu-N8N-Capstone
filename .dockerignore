@@ -49,3 +49,12 @@ env/
 .system_generated/
 scratch/
 browser_evidence/
+runtime-logs/
+final_report_render/
+final_report_render_v2/
+template_reference_render/
+docker_workflows_*.json
+submission/
+*.pdf
+*.docx
+*.pptx

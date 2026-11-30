@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SalesFlow AI &amp; SalesAI SDR — Cloud Portal</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #121a2f;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --accent: #6366f1;
+      --ok: #10b981;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 2rem 1rem;
+    }
+    .container { max-width: 920px; margin: 0 auto; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h1 { font-size: 1.75rem; margin-bottom: 0.35rem; }
+    h2 { font-size: 1.15rem; margin-bottom: 0.75rem; }
+    p.sub { color: var(--muted); margin-bottom: 1rem; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.35rem; }
+    .row { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+    input[type="url"] {
+      flex: 1; min-width: 260px; padding: 0.6rem 0.8rem;
+      border-radius: 8px; border: 1px solid var(--border);
+      background: #080d1a; color: var(--text); font-size: 0.95rem;
+    }
+    button, a.btn {
+      display: inline-block; padding: 0.6rem 1rem; border-radius: 8px;
+      border: none; background: var(--accent); color: #fff; font-weight: 600;
+      cursor: pointer; text-decoration: none; font-size: 0.9rem;
+    }
+    a.btn.secondary { background: #1e293b; border: 1px solid var(--border); }
+    .status { margin-top: 0.75rem; font-size: 0.9rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; }
+    .tile {
+      background: #0d1426; border: 1px solid var(--border);
+      border-radius: 10px; padding: 1rem;
+    }
+    .tile strong { display: block; margin-bottom: 0.3rem; }
+    .tile span { font-size: 0.85rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>SalesFlow AI &amp; SalesAI SDR</h1>
+      <p class="sub">Static Firebase Hosting Portal connected to your Render or Cloud Run backend.</p>
+      <label for="backendUrl">Backend Service URL (Render / Cloud Run / Local)</label>
+      <div class="row">
+        <input id="backendUrl" type="url" value="http://localhost:7860" placeholder="https://salesflow-ai-crm.onrender.com">
+        <button id="saveBtn" type="button">Save &amp; Check /health</button>
+      </div>
+      <div id="healthStatus" class="status">Enter your deployed backend URL to connect the portal.</div>
+      <div class="row" style="margin-top: 1rem;">
+        <a id="linkApp" class="btn" href="http://localhost:7860/" target="_blank" rel="noreferrer">Open Dashboard</a>
+        <a id="linkDocs" class="btn secondary" href="http://localhost:7860/docs" target="_blank" rel="noreferrer">Open API Docs (/docs)</a>
+        <a id="linkShowcase" class="btn secondary" href="http://localhost:7860/showcase" target="_blank" rel="noreferrer">Showcase</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Platform Modules</h2>
+      <div class="grid">
+        <div class="tile">
+          <strong>6 Core N8N Workflows</strong>
+          <span>Lead capture, BANT scoring, rep routing, follow-up, HITL proposals, and RevOps analytics (72 nodes).</span>
+        </div>
+        <div class="tile">
+          <strong>12 Industry Workflows</strong>
+          <span>Voice agents, WhatsApp support, MCP productivity, Sheets assistant, and community monitors.</span>
+        </div>
+        <div class="tile">
+          <strong>Multi-Agent SDR Suite</strong>
+          <span>Research, Qualification, Email, Meeting, Objection, CRM, Deal Health, and Loop Optimization.</span>
+        </div>
+        <div class="tile">
+          <strong>HITL Supervisory Gate</strong>
+          <span>Token-guarded approval/edit/rejection queue backed by SQLite WAL persistence.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const input = document.getElementById("backendUrl");
+    const statusEl = document.getElementById("healthStatus");
+    const linkApp = document.getElementById("linkApp");
+    const linkDocs = document.getElementById("linkDocs");
+    const linkShowcase = document.getElementById("linkShowcase");
+
+    function updateLinks(base) {
+      const clean = (base || "").trim().replace(/\/+$/, "");
+      if (!clean) return;
+      linkApp.href = clean + "/";
+      linkDocs.href = clean + "/docs";
+      linkShowcase.href = clean + "/showcase";
+    }
+
+    async function probeHealth() {
+      const clean = input.value.trim().replace(/\/+$/, "");
+      if (!clean) return;
+      localStorage.setItem("salesflow_backend_url", clean);
+      updateLinks(clean);
+      statusEl.textContent = "Checking " + clean + "/health ...";
+      try {
+        const res = await fetch(clean + "/health");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        statusEl.style.color = "var(--ok)";
+        statusEl.textContent = "Connected: " + data.status + " (" + (data.total_leads ?? 0) + " CRM leads, v" + (data.version || "2.0.0") + ")";
+      } catch (err) {
+        statusEl.style.color = "var(--warn)";
+        statusEl.textContent = "Could not reach /health from browser (" + err.message + "). Verify CORS (FIREBASE_HOSTING_URL) and backend status.";
+      }
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const saved = params.get("backend") || localStorage.getItem("salesflow_backend_url");
+    if (saved) {
+      input.value = saved;
+    }
+    updateLinks(input.value);
+    document.getElementById("saveBtn").addEventListener("click", probeHealth);
+  </script>
+</body>
+</html>

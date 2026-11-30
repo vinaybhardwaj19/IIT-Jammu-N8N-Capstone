@@ -10,6 +10,7 @@ Real SMTP email sending with:
 - Batch sending with rate limiting
 """
 
+import html
 import os
 import re
 import smtplib
@@ -222,14 +223,25 @@ def _validate_email(email: str) -> bool:
     return bool(re.match(pattern, email))
 
 
+def _sanitize_email_html_body(body: str) -> str:
+    """Strip executable HTML/script payloads while preserving safe formatting tags like <p>, <br>, <a>."""
+    cleaned = re.sub(r"<\s*(script|iframe|object|embed|style)[^>]*>.*?<\s*/\s*\1\s*>", "", str(body), flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<\s*(script|iframe|object|embed)[^>]*>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"javascript\s*:", "", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
 def _wrap_html_template(body: str, subject: str) -> str:
     """Wrap email body in a clean, professional HTML template."""
+    safe_subject = html.escape(str(subject), quote=True)
+    safe_body = _sanitize_email_html_body(body)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{subject}</title>
+  <title>{safe_subject}</title>
   <style>
     body {{ margin:0; padding:0; background:#f5f5f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }}
     .wrapper {{ max-width:600px; margin:20px auto; background:#ffffff; border-radius:8px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,0.1); }}
@@ -248,7 +260,7 @@ def _wrap_html_template(body: str, subject: str) -> str:
       <p class="header-title">SalesFlow CRM</p>
     </div>
     <div class="content">
-      {body}
+      {safe_body}
     </div>
     <div class="footer">
       <p>SalesFlow CRM • AI-Powered Sales Automation<br>

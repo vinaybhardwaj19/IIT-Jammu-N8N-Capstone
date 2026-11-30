@@ -1,78 +1,69 @@
-# 🌐 Deploying SalesFlow AI to Render (Global Cloud Deployment)
+# 🌐 Deploying SalesFlow AI to Render, Docker & Firebase Hosting
 
-This project is fully configured and ready to run 24/7 globally on Render (or any cloud provider).
+This project is configured for GitHub CI, containerized deployment on **Render** (recommended for full Python/Gradio/FastAPI + SQLite runtime), and optional **Firebase Hosting** for the static portal front-end.
 
 ---
 
-## ⚡ Option 1: Deploy to Render in 3 Minutes (Recommended)
+## ⚡ Option 1: Deploy Full Stack to Render (Recommended)
 
 ### Step 1: Push your code to GitHub
-Make sure your latest code is pushed to your GitHub repository:
 ```bash
 git add .
-git commit -m "Production ready: all 58 nodes running, live SMTP & unified ASGI server"
+git commit -m "Production ready: Render/Firebase compatible platform and verified workflows"
 git push origin main
 ```
 
-### Step 2: Open Render
+### Step 2: Create Web Service on Render
 1. Go to [https://dashboard.render.com/](https://dashboard.render.com/) and sign in with GitHub.
-2. Click **New +** (top right) and select **Web Service**.
-3. Select your repository: **`IIT-Jammu-N8N-Capstone`**.
+2. Click **New +** → **Blueprint** (to use [`render.yaml`](render.yaml) automatically) or **Web Service**.
+3. Select your GitHub repository.
 
-### Step 3: Configure Service
-Fill in these exact settings:
+### Step 3: Manual Web Service Settings (if not using Blueprint)
 - **Name:** `salesflow-ai-crm`
-- **Region:** Any (e.g., Oregon or Frankfurt)
 - **Branch:** `main`
-- **Runtime:** `Python 3`
-- **Build Command:** `pip install --upgrade pip && pip install -r requirements.txt`
+- **Runtime:** `Docker` (uses [`Dockerfile`](Dockerfile)) or `Python 3`
+- **Build Command (Python runtime):** `pip install --upgrade pip && pip install -r requirements.txt`
 - **Start Command:** `python app.py`
-- **Plan:** Free
+- **Health Check Path:** `/health`
+- **Plan:** Free / Starter
 
-### Step 4: Environment Variables (Add under "Environment")
-Render will automatically read `render.yaml`, but you can also verify these in the dashboard:
+### Step 4: Environment Variables
+`render.yaml` pre-configures non-secret defaults and auto-generates `API_AUTH_TOKEN` and `WEBHOOK_HMAC_SECRET`. Add any optional secrets in the Render Dashboard:
+
 | Key | Value | Description |
 |---|---|---|
-| `ENVIRONMENT` | `production` | Production mode |
-| `AI_PROVIDER` | `gemini` | High-load fallback + Gemini |
-| `AI_HIGH_LOAD_FALLBACK` | `true` | Ensures zero crashes even with no API keys |
-| `SMTP_HOST` | `smtp.ethereal.email` | Working TLS SMTP server |
-| `SMTP_PORT` | `587` | TLS port |
-| `SMTP_USER` | `s2apuxrhufdlx7ye@ethereal.email` | Verified active test user |
-| `SMTP_PASSWORD` | `tChtVBH7cNEXWv2hCh` | Verified test password |
-| `SMTP_FROM_NAME` | `SalesAI SDR \| SalesFlow CRM` | Sender branding |
-| `GEMINI_API_KEY` | *(Optional)* | Your Google Gemini API key if you want live LLM calls |
-
-### Step 5: Click "Create Web Service"
-- Render will build and deploy the app in ~2 minutes.
-- When done, your public URL will look like:
-  `https://salesflow-ai-crm.onrender.com/`
+| `ENVIRONMENT` | `production` | Enables production auth guards |
+| `AI_PROVIDER` | `gemini` | Primary AI provider (`gemini` or `groq`) |
+| `AI_HIGH_LOAD_FALLBACK` | `true` | Deterministic fallback if LLM quota is exhausted |
+| `WEB_CONCURRENCY` | `1` | Safe memory footprint for 512MB instances |
+| `API_AUTH_TOKEN` | *(auto-generated)* | Bearer/`X-API-Key` token for HITL mutating endpoints |
+| `WEBHOOK_HMAC_SECRET` | *(auto-generated)* | Shared secret / HMAC key for `POST /webhook/n8n` |
+| `GEMINI_API_KEY` | *(Optional)* | Google Gemini API key for live LLM calls |
+| `SMTP_HOST` / `SMTP_PORT` | `smtp.gmail.com` / `587` | Optional SMTP relay host & port |
+| `SMTP_USER` / `SMTP_PASSWORD` | *(Optional)* | Set in Render Dashboard (never commit to Git) |
 
 ---
 
-## 🌍 Option 2: Run Globally Right Now From Your Terminal (Instant Public Link)
+## 🔥 Option 2: Firebase Hosting + Cloud Run / Render Backend
 
-If you need a public URL immediately without waiting for Render:
-```bash
-python app.py --share
-```
-This generates a worldwide public link (e.g. `https://xxxx.gradio.live`) that works globally from any phone, laptop, or browser.
+Firebase Hosting serves static sites (`firebase_public/`), while the Python + Gradio + FastAPI backend runs in Docker (on Render or Google Cloud Run):
+
+1. Deploy the backend container to Render (`render.yaml`) or Cloud Run (`Dockerfile`).
+2. Copy `.firebaserc.example` to `.firebaserc` and set your Firebase project ID.
+3. Deploy the static portal to Firebase Hosting:
+   ```bash
+   firebase deploy --only hosting
+   ```
+4. Set `FIREBASE_HOSTING_URL=https://your-project.web.app` on your backend so CORS allows browser requests from Firebase Hosting, or add a Cloud Run `rewrites` block inside `firebase.json`.
 
 ---
 
-## 🔍 What Runs on Your Public Web Service
+## 🔍 Available Endpoints
 
-Once deployed, your single public URL serves everything:
-1. **Interactive Dashboard:** `https://your-service.onrender.com/`
-   - Workflow Blueprint Gallery (All 6 workflows / 58 nodes)
-   - Live Workflow Runner (Safe Simulation & Live Webhook)
-   - Centralized CRM Kanban & Deal Pipeline
-   - 🛡️ Human-in-the-Loop (HITL) Supervisory Center (Approve, Edit, Reject, live SMTP dispatch)
-   - Deterministic RevOps ROI Simulator
-   - AI Sales Copilot (Research, BANT Qualification, Cadence, Meeting Scheduler, Objections)
-   - Competitor Battlecards (RAG)
-2. **REST API Swagger Documentation:** `https://your-service.onrender.com/docs`
-3. **HITL Supervisory API:** `https://your-service.onrender.com/api/hitl/pending` & `/api/hitl/approve`
-4. **Live Webhook Receiver:** `https://your-service.onrender.com/webhook/n8n`
-5. **Health Check Probe:** `https://your-service.onrender.com/health` (Returns HTTP 200)
+Once deployed, your service URL exposes:
+1. **Gradio Dashboard:** `/` (6 core N8N workflows / 72 nodes, 12 industry workflows, CRM Kanban, HITL Gate, ROI Simulator, AI Copilot, Battlecards)
+2. **Swagger API Docs:** `/docs`
+3. **HITL Supervisory API:** `/api/hitl/pending`, `/api/hitl/approve`, `/api/hitl/reject`, `/api/hitl/edit`
+4. **Live Webhook Receiver:** `/webhook/n8n`
+5. **Health Check Probe:** `/health` (HTTP 200)
 

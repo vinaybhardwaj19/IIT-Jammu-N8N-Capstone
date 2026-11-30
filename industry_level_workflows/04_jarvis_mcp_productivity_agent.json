@@ -56,7 +56,7 @@
     },
     {
       "parameters": {
-        "endpointUrl": "https://n8n.exildraw.com/mcp/task-YOUR_OPENAI_KEY_HERE",
+        "endpointUrl": "={{ $env.MCP_TASKS_URL || 'https://your-n8n-host/mcp/tasks/sse' }}",
         "options": {}
       },
       "id": "a37dbd39-222f-45ad-be42-d8a0098cc76c",

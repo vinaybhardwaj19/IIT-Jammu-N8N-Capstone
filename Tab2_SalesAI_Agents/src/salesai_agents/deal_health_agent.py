@@ -44,8 +44,15 @@ You assess deal velocity, buyer engagement frequency, decision-maker coverage, a
 Your goal is to save at-risk enterprise deals before they slip past the quarter close."""
         )
 
-    def analyze_deal(self, lead: Dict[str, Any]) -> Dict[str, Any]:
-        """Compute algorithmic and AI health score for an individual deal."""
+    def _default_next_best_action(self, company: str, stage: str, health_status: str, risk_factors: List[str]) -> str:
+        if health_status == "CRITICAL SLIPPAGE":
+            return f"Escalate {company} ({stage}) immediately: address '{risk_factors[0] if risk_factors else 'stalled momentum'}' and multi-thread a VP/C-level sponsor within 24 hours."
+        if health_status == "AT RISK":
+            return f"Re-engage {company} ({stage}) with a tailored ROI proof-point and secure a secondary stakeholder before proposal review."
+        return f"Maintain deal velocity on {company} ({stage}) by confirming procurement timeline and sharing mutual action plan."
+
+    def analyze_deal(self, lead: Dict[str, Any], use_ai: bool = True) -> Dict[str, Any]:
+        """Compute algorithmic and optional AI health score for an individual deal."""
         lead_id = lead.get("lead_id", "UNKNOWN")
         company = lead.get("company", "Unknown Company")
         stage = lead.get("pipeline_stage", "New Lead")
@@ -106,16 +113,17 @@ Your goal is to save at-risk enterprise deals before they slip past the quarter 
             health_status = "CRITICAL SLIPPAGE"
             color = "red"
 
-        # Next Best Action prompt
-        prompt = f"""Assess pipeline deal health for {company} (Stage: {stage}, Health: {health_score}/100, Status: {health_status}).
+        if use_ai:
+            prompt = f"""Assess pipeline deal health for {company} (Stage: {stage}, Health: {health_score}/100, Status: {health_status}).
 Risk factors: {', '.join(risk_factors) if risk_factors else 'None'}
 Positive signals: {', '.join(positive_signals)}
 
 Provide a 2-sentence executive action plan:
 1. Immediate tactical action for the account executive.
 2. Recommended multi-threading or collateral angle."""
-
-        recommendation = self.think(prompt, temperature=0.3)
+            recommendation = self.think(prompt, temperature=0.3).strip()
+        else:
+            recommendation = self._default_next_best_action(company, stage, health_status, risk_factors)
 
         return {
             "lead_id": lead_id,
@@ -126,12 +134,12 @@ Provide a 2-sentence executive action plan:
             "color": color,
             "risk_factors": risk_factors,
             "positive_signals": positive_signals,
-            "next_best_action": recommendation.strip(),
+            "next_best_action": recommendation,
             "analyzed_at": datetime.now().isoformat()
         }
 
     def run_pipeline_audit(self) -> Dict[str, Any]:
-        """Audit all leads in the database and return aggregate pipeline health."""
+        """Audit all leads in the database in one batched AI summary pass to prevent per-lead timeouts."""
         leads = get_all_leads(limit=100)
         if not leads:
             return {
@@ -142,7 +150,42 @@ Provide a 2-sentence executive action plan:
                 "deals": []
             }
 
-        deal_audits = [self.analyze_deal(lead) for lead in leads]
+        deal_audits = [self.analyze_deal(lead, use_ai=False) for lead in leads]
+
+        # Single batched LLM call for top priority / at-risk deals instead of N sequential calls
+        priority_deals = sorted(deal_audits, key=lambda d: d["health_score"])[:10]
+        batch_summary = [
+            {
+                "lead_id": d["lead_id"],
+                "company": d["company"],
+                "stage": d["stage"],
+                "health_score": d["health_score"],
+                "health_status": d["health_status"],
+                "risk_factors": d["risk_factors"],
+            }
+            for d in priority_deals
+        ]
+        executive_brief = ""
+        try:
+            prompt = (
+                "You are auditing a B2B sales pipeline. Return JSON with keys "
+                "`executive_summary` (2 concise sentences) and `actions` (dict mapping lead_id to a 1-2 sentence next best action) "
+                f"for these priority deals:\n{json.dumps(batch_summary)}"
+            )
+            raw = self.think(prompt, temperature=0.2)
+            cleaned = raw.strip()
+            if "```" in cleaned:
+                cleaned = cleaned.split("```")[1].lstrip("json").strip()
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                executive_brief = str(parsed.get("executive_summary", "")).strip()
+                actions = parsed.get("actions", {})
+                if isinstance(actions, dict):
+                    for d in deal_audits:
+                        if d["lead_id"] in actions and isinstance(actions[d["lead_id"]], str) and actions[d["lead_id"]].strip():
+                            d["next_best_action"] = actions[d["lead_id"]].strip()
+        except Exception:
+            pass
         
         healthy = [d for d in deal_audits if d["health_status"] == "HEALTHY"]
         at_risk = [d for d in deal_audits if d["health_status"] == "AT RISK"]
@@ -156,6 +199,7 @@ Provide a 2-sentence executive action plan:
             "healthy_count": len(healthy),
             "at_risk_count": len(at_risk),
             "critical_count": len(critical),
+            "executive_summary": executive_brief or f"Audited {len(deal_audits)} deals: {len(healthy)} healthy, {len(at_risk)} at risk, {len(critical)} critical slippage.",
             "deals": deal_audits,
             "audit_timestamp": datetime.now().isoformat()
         }

@@ -81,8 +81,33 @@ class TestLoopEngineering(unittest.TestCase):
     def test_revops_parametric_simulation(self):
         sim = loop_engine.simulate_10x_revops_loop()
         self.assertEqual(sim["simulation_permutations"], 1000)
+        self.assertEqual(sim["execution_mode"], "parametric_grid_simulation")
         self.assertIn("10.2x", sim["measured_revenue_velocity_boost"])
         self.assertEqual(sim["optimal_operating_configuration"]["speed_to_lead_seconds"], 45)
+        self.assertGreater(
+            sim["velocity_range_usd"]["max_simulated"],
+            sim["velocity_range_usd"]["min_simulated"],
+        )
+
+    def test_outreach_evaluator_dynamic_objection_and_question_counting(self):
+        weak_copy = "<p>We help teams.</p><p>We help teams?</p><p>Are you free?</p>"
+        weak_res = self.evaluator.run({
+            "email_body": weak_copy,
+            "subject_line": "Hi",
+            "lead": {"full_name": "Alex", "company": "Unknown"},
+            "intelligence": {},
+        })
+        self.assertEqual(weak_res["heuristics"]["question_count"], 2)
+        self.assertLess(weak_res["rubric_scores"]["objection_preemption_score"], 9)
+
+        strong_res = self.evaluator.run({
+            "email_body": "<p>Hi Marcus,</p><p>Starlight Networks cuts triage by 80% in 90 seconds. Open to a quick 10-minute chat?</p>",
+            "subject_line": "Starlight Networks",
+            "lead": self.sample_lead,
+            "intelligence": self.sample_intel,
+        })
+        self.assertEqual(strong_res["heuristics"]["question_count"], 1)
+        self.assertEqual(strong_res["rubric_scores"]["objection_preemption_score"], 10)
 
 
 if __name__ == "__main__":

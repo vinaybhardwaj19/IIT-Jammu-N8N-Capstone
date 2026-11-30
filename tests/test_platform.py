@@ -147,7 +147,7 @@ def test_tab1_n8n_workflow_definitions():
                 for branch in branches:
                     assert all(edge.get("node") in node_names for edge in branch)
 
-    assert total_nodes in (50, 56, 58, 70)
+    assert total_nodes in (50, 56, 58, 70, 72)
 
 
 def test_tab1_local_json_simulation():
@@ -177,7 +177,7 @@ def test_tab1_local_json_simulation():
         assert result["side_effects"]["n8n_webhook_called"] is False
         simulated_nodes += result["nodes_simulated"]
 
-    assert simulated_nodes in (50, 56, 58, 70)
+    assert simulated_nodes in (50, 56, 58, 70, 72)
 
 
 def test_n8n_runner_posts_to_workflow_webhook(monkeypatch):
@@ -314,57 +314,490 @@ def test_competitor_battlecards_rag():
 
 def test_human_in_the_loop_supervisory_system():
     """Verify Human-in-the-Loop (HITL) queue creation, supervisory approval, rejection, and API."""
+    from tools import crm_database as crm_module
     from tools.crm_database import (
         create_approval_request, get_pending_approvals, get_approval_by_token,
-        process_approval_decision, get_approval_history
+        process_approval_decision,
     )
     from fastapi.testclient import TestClient
     from api_server import app
 
-    # 1. Enqueue new proposal approval
-    item = create_approval_request(
-        item_type="proposal",
-        title="Test Enterprise Contract",
-        ai_draft="Commercial Draft for Review",
-        lead_name="Test Sponsor",
-        lead_company="Test Corp",
-        lead_email="test@testcorp.com",
-        deal_amount="$50,000",
-        risk_level="Low"
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-hitl-main-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+
+        # 1. Enqueue new proposal approval
+        item = create_approval_request(
+            item_type="proposal",
+            title="Test Enterprise Contract",
+            ai_draft="Commercial Draft for Review",
+            lead_name="Test Sponsor",
+            lead_company="Test Corp",
+            lead_email="test@testcorp.com",
+            deal_amount="$50,000",
+            risk_level="Low"
+        )
+        token = item["approval_token"]
+        assert token.startswith("HITL-AUTH-")
+
+        # 2. Check pending
+        pending = get_pending_approvals()
+        tokens = [p["approval_token"] for p in pending]
+        assert token in tokens
+
+        # 3. Test Human Edit & Approval
+        dec_res = process_approval_decision(
+            token_or_id=token,
+            decision="edit",
+            feedback="Adjusted payment schedule",
+            reviewed_by="Sales Director",
+            edited_text="Final Human-Approved Proposal"
+        )
+        assert dec_res["success"] is True
+        assert dec_res["decision"] == "Approved (Human Edited)"
+
+        # 4. Verify token state updated
+        updated = get_approval_by_token(token)
+        assert updated["status"] == "Approved (Human Edited)"
+        assert updated["human_feedback"] == "Adjusted payment schedule"
+        assert updated["ai_draft"] == "Final Human-Approved Proposal"
+
+        # 5. Verify FastAPI HITL endpoints
+        client = TestClient(app)
+        resp = client.get("/api/hitl/pending")
+        assert resp.status_code == 200
+        assert "pending_count" in resp.json()
+
+        hist_resp = client.get("/api/hitl/history")
+        assert hist_resp.status_code == 200
+        assert "total_decisions" in hist_resp.json()
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_hitl_create_approval_with_unseen_lead_id():
+    """Verify create_approval_request inserts parent lead using estimated_deal_size without SQL errors."""
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-hitl-unseen-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        item = crm_module.create_approval_request(
+            item_type="proposal",
+            title="New Lead Proposal",
+            ai_draft="Draft body",
+            lead_id="UNSEEN-LEAD-999",
+            lead_name="Jordan Blake",
+            lead_company="Nova Cloud",
+            lead_email="jordan@novacloud.io",
+            deal_amount="$75,000",
+        )
+        assert item["approval_token"].startswith("HITL-AUTH-")
+        lead_row = crm_module.get_lead("UNSEEN-LEAD-999")
+        assert lead_row is not None
+        assert lead_row["estimated_deal_size"] == "$75,000"
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_upsert_lead_partial_update_preserves_fields():
+    """Verify partial upsert_lead updates do not wipe existing enrichment/scoring fields."""
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-partial-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        lead_id = crm_module.upsert_lead({
+            "lead_id": "PARTIAL-001",
+            "full_name": "Elena Rostova",
+            "role": "VP Revenue",
+            "email": "elena@acme-rev.io",
+            "phone": "+1-555-0100",
+            "company": "Acme Rev",
+            "website": "https://acme-rev.io",
+            "notes": "Enterprise expansion",
+            "pipeline_stage": "Qualified",
+            "lead_temperature": "Hot",
+            "composite_score": 89,
+            "deal_probability": 75,
+            "estimated_deal_size": "$80,000",
+            "assigned_to": "Sarah Jenkins",
+        })
+        assert lead_id == "PARTIAL-001"
+
+        # Partial update with only lead_id + stage
+        crm_module.upsert_lead({
+            "lead_id": "PARTIAL-001",
+            "stage": "Proposal Sent",
+        })
+        updated = crm_module.get_lead("PARTIAL-001")
+        assert updated["pipeline_stage"] == "Proposal Sent"
+        assert updated["phone"] == "+1-555-0100"
+        assert updated["website"] == "https://acme-rev.io"
+        assert updated["notes"] == "Enterprise expansion"
+        assert updated["composite_score"] == 89
+        assert updated["assigned_to"] == "Sarah Jenkins"
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_kanban_board_html_escapes_xss(monkeypatch):
+    """Verify generate_kanban_board_html escapes HTML/event-handler payloads."""
+    from tools import revops_engine
+
+    xss_leads = [{
+        "lead_id": "XSS-1",
+        "full_name": '<img src=x onerror="alert(1)">',
+        "company": '<script>alert(2)</script>EvilCorp',
+        "role": 'VP <svg onload=alert(3)>',
+        "industry": 'SaaS <b onmouseover=alert(4)>Tech</b>',
+        "pipeline_stage": "New Lead",
+        "lead_temperature": "Hot",
+        "composite_score": 80,
+        "estimated_deal_size": "$50,000",
+    }]
+    monkeypatch.setattr(revops_engine, "get_all_leads", lambda limit=200: xss_leads)
+    html_out = revops_engine.generate_kanban_board_html()
+    assert "<script>alert(2)</script>" not in html_out
+    assert "<img src=x" not in html_out
+    assert "<svg onload=" not in html_out
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in html_out
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in html_out
+
+
+def test_workflow_node_engine_wf01_to_wf06(monkeypatch):
+    """Verify run_node_pipeline across WF-01..WF-06 including unique HITL tokens and live WF-06 rollup."""
+    from tools import crm_database as crm_module
+    import workflow_node_engine as wne
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-wne-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    monkeypatch.setattr(wne, "call_ai", lambda *args, **kwargs: "")
+
+    try:
+        crm_module.init_database(force=True)
+        lead_payload = {
+            "lead_id": "WNE-TEST-001",
+            "full_name": "Nadia Patel",
+            "company": "Vertex Cloud",
+            "email": "nadia@vertexcloud.io",
+            "role": "VP of Engineering",
+            "industry": "Cloud",
+            "budget": "$60,000",
+        }
+        tokens = []
+        for wf_id in ("WF-01", "WF-02", "WF-03", "WF-04", "WF-05", "WF-06"):
+            res = wne.run_node_pipeline(wf_id, lead_payload, is_live_webhook=False, send_live_smtp=False, client_id=f"test-{wf_id}")
+            assert res["total_nodes"] > 0
+            telemetry = json.loads(res["telemetry_json"])
+            assert telemetry["workflow_id"] == wf_id
+            node_trace = telemetry["node_trace"]
+            if wf_id == "WF-05":
+                hitl_nodes = [n for n in node_trace if n["output"].get("approval_gate") == "ARMED"]
+                assert hitl_nodes
+                assert hitl_nodes[0]["output"]["queue_status"] == "ENQUEUED_IN_HITL_CENTER"
+                tokens.append(hitl_nodes[0]["output"]["security_token"])
+            if wf_id == "WF-06":
+                ai_nodes = [n for n in node_trace if "pipeline_revenue" in n["output"]]
+                assert ai_nodes
+                assert ai_nodes[0]["output"]["pipeline_revenue"] != "$845,000"
+
+        # Second WF-05 run for the same lead_id must generate a distinct HITL token
+        res_repeat = wne.run_node_pipeline("WF-05", lead_payload, is_live_webhook=False, send_live_smtp=False, client_id="test-WF-05-repeat")
+        repeat_trace = json.loads(res_repeat["telemetry_json"])["node_trace"]
+        hitl_nodes_2 = [n for n in repeat_trace if n["output"].get("approval_gate") == "ARMED"]
+        tokens.append(hitl_nodes_2[0]["output"]["security_token"])
+        assert len(set(tokens)) == 2
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_web_research_ssrf_blocking():
+    """Verify check_website_live blocks loopback and cloud metadata private IPs."""
+    from tools.web_research import check_website_live
+
+    res_local = check_website_live("http://127.0.0.1:8000/health")
+    assert res_local["live"] is False
+    assert "Blocked" in res_local["error"]
+
+    res_meta = check_website_live("http://169.254.169.254/latest/meta-data/")
+    assert res_meta["live"] is False
+    assert "Blocked" in res_meta["error"]
+
+
+def test_api_hitl_webhook_auth_and_pipeline_routes(monkeypatch):
+    """Verify /api/pipeline/full, /webhook/n8n, and HITL token/production guards."""
+    from fastapi.testclient import TestClient
+    import api_server
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-api-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+
+    try:
+        crm_module.init_database(force=True)
+        client = TestClient(api_server.app)
+
+        # Auth enforced when API_AUTH_TOKEN and WEBHOOK_HMAC_SECRET are configured
+        monkeypatch.setenv("API_AUTH_TOKEN", "secret-hitl-token")
+        monkeypatch.setenv("WEBHOOK_HMAC_SECRET", "secret-hook-token")
+        monkeypatch.setenv("ENVIRONMENT", "production")
+
+        unauth_hitl = client.post("/api/hitl/approve", json={"token": "NONEXISTENT"})
+        assert unauth_hitl.status_code == 401
+
+        seed_prod = client.post(
+            "/api/hitl/seed",
+            headers={"Authorization": "Bearer secret-hitl-token"},
+        )
+        assert seed_prod.status_code == 403
+
+        unauth_hook = client.post("/webhook/n8n", json={"action": "WF-06", "data": {}})
+        assert unauth_hook.status_code == 401
+
+        auth_hook = client.post(
+            "/webhook/n8n",
+            headers={"X-Webhook-Secret": "secret-hook-token"},
+            json={"action": "WF-06", "data": {}},
+        )
+        assert auth_hook.status_code == 200
+        assert auth_hook.json()["workflow"] == "WF-06"
+
+        # Stub agents for fast deterministic /api/pipeline/full check
+        fake_agents = {
+            "research": type("R", (), {"run": staticmethod(lambda d: {"intelligence": {"pain_points": {"primary_pain": "slow triage"}}})})(),
+            "qualify": type("Q", (), {"run": staticmethod(lambda d: {"qualification": {"composite_score": 88, "lead_temperature": "Hot", "qualification_status": "SALES_QUALIFIED_LEAD", "deal_probability": 80, "estimated_deal_size": "$45,000"}})})(),
+            "email": type("E", (), {"run": staticmethod(lambda d: {"email": {"subject_line_a": "Test Subject", "estimated_reply_rate": "34%"}})})(),
+            "meeting": type("M", (), {"run": staticmethod(lambda d: {"booking_link": "https://cal.example/1", "suggested_times": [{"formatted": "Thu 2 PM"}]})})(),
+            "crm": type("C", (), {"run": staticmethod(lambda d: {"lead_id": d["data"]["lead_id"], "status": "success"})})(),
+        }
+        monkeypatch.setattr(api_server, "agents", lambda: fake_agents)
+
+        pipe_resp = client.post("/api/pipeline/full", json={
+            "full_name": "Sam Rivera",
+            "company": "Orbital AI",
+            "role": "VP Sales",
+            "email": "sam@orbital.ai",
+            "budget": "$50,000",
+        })
+        assert pipe_resp.status_code == 200
+        assert pipe_resp.json()["summary"]["bant_score"] == 88
+        assert pipe_resp.json()["summary"]["outreach_audit_score"] is not None
+        assert pipe_resp.json()["summary"]["hitl_approval_token"].startswith("HITL-AUTH-")
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_agent_memory_isolated_across_leads(monkeypatch):
+    """Verify stateless BaseAgent.think() does not leak prior lead context, while session_id scopes memory."""
+    from salesai_agents.base import BaseAgent
+    from salesai_agents import sdk_runtime
+
+    captured_prompts = []
+    monkeypatch.setattr(sdk_runtime, "run_agent", lambda agent, prompt, temperature=0.3: (captured_prompts.append(prompt) or "ok"))
+
+    agent = BaseAgent("TestAgent", "Tester", "System instructions")
+    agent.think("Secret info about AlphaCorp")
+    agent.think("Analyze BetaCorp")
+    assert len(captured_prompts) == 2
+    assert "AlphaCorp" not in captured_prompts[1]
+
+    # Scoped session memory preserves context only within the same session_id
+    agent.think("Remember GammaCorp budget", session_id="sess-gamma")
+    agent.think("Follow up on GammaCorp", session_id="sess-gamma")
+    agent.think("Follow up on DeltaCorp", session_id="sess-delta")
+    assert "GammaCorp" in captured_prompts[3]
+    assert "GammaCorp" not in captured_prompts[4]
+
+
+def test_personalized_fallback_and_roleplay():
+    """Verify deterministic fallback personalizes lead fields and returns valid roleplay JSON."""
+    from salesai_agents.base import generate_high_load_fallback
+
+    email_raw = generate_high_load_fallback(
+        "Write the email and return JSON:\nPROSPECT:\n- Name: Nina Patel\n- Company: Acme Robotics\n- Role: VP of Sales\n- Industry: Robotics",
+        system="EmailWriterAgent",
     )
-    token = item["approval_token"]
-    assert token.startswith("HITL-AUTH-")
-    
-    # 2. Check pending
-    pending = get_pending_approvals()
-    tokens = [p["approval_token"] for p in pending]
-    assert token in tokens
-    
-    # 3. Test Human Edit & Approval
-    dec_res = process_approval_decision(
-        token_or_id=token,
-        decision="edit",
-        feedback="Adjusted payment schedule",
-        reviewed_by="Sales Director",
-        edited_text="Final Human-Approved Proposal"
+    email_data = json.loads(email_raw)
+    assert email_data["fallback_mode"] is True
+    assert "Acme Robotics" in email_data["email_body"]
+    assert "Nina" in email_data["email_body"]
+
+    rp_raw = generate_high_load_fallback(
+        'You are playing the role of a DIFFICULT B2B prospect. Return JSON: {"prospect_response":"...","coaching_tip":"..."}',
+        system="ObjectionHandlerAgent",
     )
-    assert dec_res["success"] is True
-    assert dec_res["decision"] == "Approved (Human Edited)"
-    
-    # 4. Verify token state updated
-    updated = get_approval_by_token(token)
-    assert updated["status"] == "Approved (Human Edited)"
-    assert updated["human_feedback"] == "Adjusted payment schedule"
-    assert updated["ai_draft"] == "Final Human-Approved Proposal"
-    
-    # 5. Verify FastAPI HITL endpoints
-    client = TestClient(app)
-    resp = client.get("/api/hitl/pending")
-    assert resp.status_code == 200
-    assert "pending_count" in resp.json()
-    
-    hist_resp = client.get("/api/hitl/history")
-    assert hist_resp.status_code == 200
-    assert "total_decisions" in hist_resp.json()
+    rp_data = json.loads(rp_raw)
+    assert rp_data["prospect_response"]
+    assert rp_data["coaching_tip"]
+
+
+def test_log_objection_and_case_insensitive_dedup():
+    """Verify log_objection accepts empty lead_id without FK errors and upsert_lead deduplicates emails case-insensitively."""
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-obj-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        crm_module.log_objection("", "Too expensive", "price", "Focus on TCO")
+
+        id1 = crm_module.upsert_lead({"full_name": "Alex One", "email": "Alex@Company.IO", "company": "Co"})
+        id2 = crm_module.upsert_lead({"full_name": "Alex Two", "email": "alex@company.io", "company": "Co"})
+        assert id1 == id2
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_n8n_webhook_qualify_extracts_nested_score(monkeypatch):
+    """Verify /webhook/n8n action='qualify' reads nested qualification.composite_score instead of defaulting to 82."""
+    from fastapi.testclient import TestClient
+    import api_server
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-n8n-qual-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        monkeypatch.setenv("ENVIRONMENT", "development")
+        monkeypatch.delenv("WEBHOOK_HMAC_SECRET", raising=False)
+        monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+
+        fake_qual = type("Q", (), {
+            "run": staticmethod(lambda d: {"qualification": {"composite_score": 45, "lead_temperature": "Warm"}})
+        })()
+        monkeypatch.setattr(api_server, "agents", lambda: {"qualify": fake_qual})
+
+        client = TestClient(api_server.app)
+        resp = client.post("/webhook/n8n", json={
+            "action": "qualify",
+            "data": {"full_name": "Low Fit Lead", "email": "low@example.com", "company": "SmallCo"},
+        })
+        assert resp.status_code == 200
+        body = resp.json()["result"]
+        assert body["score"] == 45
+        assert body["pipeline_stage"] == "New Lead"
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_gradio_live_lead_lookup():
+    """Verify gradio_app lead selectors reflect newly inserted leads dynamically."""
+    from tools import crm_database as crm_module
+    import gradio_app
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-gradio-leads-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        lead_id = crm_module.upsert_lead({
+            "lead_id": "LIVE-UI-001",
+            "full_name": "Maya Lin",
+            "company": "LiveSync AI",
+            "email": "maya@livesync.ai",
+            "source": "API",
+        })
+        choices = gradio_app.get_crm_lead_choices()
+        assert any(cid == lead_id for _, cid in choices)
+        label = gradio_app.lead_option_label({"full_name": "Maya Lin", "company": "LiveSync AI", "lead_id": lead_id})
+        fetched = gradio_app.get_lead_by_label(label)
+        assert fetched.get("email") == "maya@livesync.ai"
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_real_lead_verification_blocks_fake_and_saves_verified(monkeypatch):
+    """Verify verify_real_lead + /api/lead/verify-and-process reject fake domains and process verified leads."""
+    from fastapi.testclient import TestClient
+    import api_server
+    from tools import crm_database as crm_module
+    from tools import web_research as wr
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-verify-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+
+    # Mock live network lookups for deterministic unit testing
+    monkeypatch.setattr(wr, "_lookup_mx_doh", lambda d: ["mx.supabase.io"] if d == "supabase.com" else [])
+    monkeypatch.setattr(wr.socket, "getaddrinfo", lambda host, *a, **kw: [(2, 1, 6, "", ("104.18.1.1", 0))] if host == "supabase.com" else (_ for _ in ()).throw(OSError("NXDOMAIN")))
+    monkeypatch.setattr(wr, "check_website_live", lambda u: {"live": "supabase.com" in (u or ""), "url": u, "title": "Supabase", "description": "Postgres developer platform", "tech_signals": ["React"]})
+    monkeypatch.setattr(wr, "enrich_lead", lambda **kw: {
+        "company": kw.get("company_name"),
+        "data_sources": ["website", "wikipedia"] if kw.get("company_name") == "Supabase" else [],
+        "tech_stack_detected": ["React"],
+        "wikipedia_summary": {"found": kw.get("company_name") == "Supabase", "url": "https://en.wikipedia.org/wiki/Supabase"},
+        "company_web_info": {"found": kw.get("company_name") == "Supabase", "raw_text": "Supabase platform"},
+        "recent_news": [],
+    })
+
+    try:
+        crm_module.init_database(force=True)
+        client = TestClient(api_server.app)
+
+        # 1. Fake / placeholder lead must be rejected and NOT saved to CRM
+        fake_resp = client.post("/api/lead/verify-and-process", json={
+            "full_name": "Fake User",
+            "company": "Nowhere Corp",
+            "email": "fake@example.test",
+        })
+        assert fake_resp.status_code == 200
+        fake_body = fake_resp.json()
+        assert fake_body["status"] == "rejected_unverified"
+        assert fake_body["saved_to_db"] is False
+        assert fake_body["verification"]["verified_status"] == "UNVERIFIED_OR_FAKE"
+
+        # 2. Real corporate lead with stubbed agents must verify & save to CRM
+        fake_research = type("R", (), {"run": staticmethod(lambda d: {"status": "success", "intelligence": {"company_profile": {"estimated_size": "mid-market"}}})})()
+        fake_qual = type("Q", (), {"run": staticmethod(lambda d: {"status": "success", "qualification": {"composite_score": 86, "lead_temperature": "Hot", "qualification_status": "SALES_QUALIFIED_LEAD", "deal_probability": 78, "estimated_deal_size": "Enterprise ($50K+)"}})})()
+        fake_crm = type("C", (), {"run": staticmethod(lambda d: {"status": "success", "lead_id": crm_module.upsert_lead(d["data"])})})()
+        monkeypatch.setattr(api_server, "agents", lambda: {"research": fake_research, "qualify": fake_qual, "crm": fake_crm})
+
+        real_resp = client.post("/api/lead/verify-and-process", json={
+            "full_name": "Paul Copplestone",
+            "company": "Supabase",
+            "email": "paul@supabase.com",
+            "role": "CEO",
+            "industry": "Developer Tools",
+            "budget": "$50,000/year",
+        })
+        assert real_resp.status_code == 200
+        real_body = real_resp.json()
+        assert real_body["status"] == "success"
+        assert real_body["saved_to_db"] is True
+        assert real_body["verification"]["verified_status"] == "VERIFIED_CORPORATE"
+        assert real_body["verification"]["mx_records_found"] is True
+        assert real_body["composite_score"] == 86
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
 
 

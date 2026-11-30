@@ -3,10 +3,9 @@
 
 ---
 
-## ⚠️ IMPORTANT — Submission Entry Point
+## ⚠️ Entry Point & Repository Layout
 
-> **The complete capstone submission is in the `salesai-sdr/` directory.**  
-> `Tab2_SalesAI_Agents/` is an earlier prototype — evaluate `salesai-sdr/` only.
+> **Run everything from the repository root (`python main.py`)** — `salesai-sdr/main.py` is a thin compatibility wrapper that forwards directly to root [`main.py`](main.py).
 
 ---
 
@@ -14,21 +13,20 @@
 
 ```
 IIT PROJECT 1/
-├── salesai-sdr/          ← ✅ PRIMARY SUBMISSION (Full 6-Agent System)
-│   ├── agents/           ← 6 specialized OpenAI Agents SDK agents
-│   ├── tools/            ← 6 callable tools (Email, Calendar, CRM, Web, DB)
-│   ├── database/         ← SQLite CRM + Audit + Approval persistence layer
-│   ├── memory/           ← SQLiteSession multi-turn memory manager
-│   ├── models/           ← Pydantic structured output schemas
-│   ├── api/              ← FastAPI REST API with /docs
-│   ├── frontend/         ← Premium dark-mode web dashboard
-│   ├── tests/            ← 12 IIT capstone unit & integration tests
-│   └── main.py           ← Entry point (see usage below)
-│
-├── Tab1_SalesFlow_N8N/   ← N8N automation workflows (Tab 1)
-│   └── workflows/        ← 6 JSON workflow files
-│
-└── Tab2_SalesAI_Agents/  ← Earlier 5-agent prototype (reference only)
+├── main.py                      ← ✅ PRIMARY ENTRY POINT (Gradio 7860 + FastAPI 8000)
+├── launch.py                    ← Service launcher & quick health diagnostics
+├── gradio_app.py                ← Interactive Multi-Tab Gradio Web Dashboard (port 7860)
+├── api_server.py                ← FastAPI REST API + N8N & HITL endpoints (port 8000)
+├── workflow_node_engine.py      ← Deterministic/AI node-by-node N8N execution engine
+├── Tab2_SalesAI_Agents/         ← Multi-Agent Core (7 specialists, RAG, CRM SQLite, Loop Engine)
+│   ├── main.py                  ← CLI Orchestrator & Demo Leads
+│   └── src/
+│       ├── salesai_agents/      ← Research, Qualify, Email, Meeting, Objection, CRM, DealHealth, Evaluator, LoopEngine
+│       └── tools/               ← SQLite CRM + HITL DB, Web Research, Email SMTP, RAG Battlecards, RevOps Kanban
+├── Tab1_SalesFlow_N8N/          ← 6 Core N8N JSON Workflows (72 nodes total)
+├── industry_level_workflows/    ← 12 Extended Industry N8N JSON Workflows
+├── salesai-sdr/                 ← Compatibility wrapper package forwarding to root main.py
+└── tests/                       ← Automated pytest unit & integration suite
 ```
 
 ---
@@ -37,16 +35,20 @@ IIT PROJECT 1/
 
 ### 1. Install Dependencies
 ```bash
-cd salesai-sdr
 pip install -r requirements.txt
 ```
 
-### 2. Configure API Keys
-Edit `salesai-sdr/.env`:
+### 2. Configure Environment Variables
+Copy `.env.example` to `.env` and fill in your credentials:
 ```env
-MODEL_PROVIDER=gemini
+AI_PROVIDER=gemini
 GEMINI_API_KEY=your_gemini_api_key_here
-ENVIRONMENT=production
+ENVIRONMENT=development
+
+# Optional API & Webhook Security (required when ENVIRONMENT=production)
+API_AUTH_TOKEN=your_hitl_api_token
+WEBHOOK_HMAC_SECRET=your_webhook_secret
+ALLOWED_ORIGINS=http://localhost:7860,http://localhost:8000
 
 # Optional: For live email dispatch after Human Approval Gate
 SMTP_HOST=smtp.gmail.com
@@ -57,20 +59,20 @@ SMTP_PASSWORD=your_app_password
 
 ### 3. Run All 4 Capstone Demonstration Scenarios
 ```bash
-cd salesai-sdr
 python main.py --demo
 ```
 This runs all 4 IIT required scenarios:
-- Scenario 1: Full 6-Agent Swarm (Plan → Act → Evaluate)
-- Scenario 2: Multi-Turn SQLiteSession Memory
-- Scenario 3: Controlled Failure Recovery & Graceful Degradation
-- Scenario 4: Human Approval Gate (Approve vs Reject)
+- Scenario 1: Full Multi-Agent SDR Pipeline (`Research → Qualify → Email → Meeting → CRM`)
+- Scenario 2: Multi-Turn Conversational Memory (`ObjectionHandlerAgent`)
+- Scenario 3: Closed-Loop Copy Optimization (`Plan → Act → Evaluate → Refine`)
+- Scenario 4: Human-in-the-Loop Approval Gate (Approve vs Reject)
 
 ### 4. Launch Web Dashboard & REST API
 ```bash
 python main.py
-# Opens http://127.0.0.1:8000 automatically
-# API docs: http://127.0.0.1:8000/docs
+# Gradio Web Dashboard : http://127.0.0.1:7860
+# FastAPI REST API     : http://127.0.0.1:8000
+# Swagger API Docs     : http://127.0.0.1:8000/docs
 ```
 
 ### 5. Interactive CLI Mode
@@ -78,10 +80,17 @@ python main.py
 python main.py --cli
 ```
 
-### 6. Run Full Test Suite (13 Tests)
+### 6. Run Full Test Suite
 ```bash
 python main.py --test
+# or directly:
+pytest tests -v
 ```
+
+### 7. Cloud Deployment (Render / Docker / Firebase Hosting)
+- **Render (Full Stack):** Push to GitHub and deploy via [`render.yaml`](render.yaml) (`python app.py`, healthcheck `/health`).
+- **Docker:** `docker build -t salesflow-ai . && docker run -p 7860:7860 salesflow-ai`
+- **Firebase Hosting + Backend:** See [`DEPLOY_TO_RENDER.md`](DEPLOY_TO_RENDER.md) and [`firebase.json`](firebase.json) to serve `firebase_public/` alongside your Render or Cloud Run backend.
 
 ---
 
@@ -130,16 +139,17 @@ CRMManagerAgent (CRMTool + DatabaseTool → SQLite)
 | Failure Recovery | Bounded retry + graceful degradation | ✅ |
 | Real Database | SQLite CRM with full audit trail | ✅ |
 | REST API | FastAPI with /docs swagger | ✅ |
-| Unit Tests | 12 tests covering all IIT criteria | ✅ |
+| Unit Tests | Automated `pytest tests -v` platform, loop & security suite | ✅ |
 
 ---
 
 ## 📦 Submission Contents
 
-- `salesai-sdr/` — Complete production-ready multi-agent system
-- `Tab1_SalesFlow_N8N/` — 6 N8N automation workflow JSON files
+- `main.py` / `gradio_app.py` / `api_server.py` — Unified Gradio + FastAPI platform
+- `Tab2_SalesAI_Agents/` — Multi-agent SDR system, loop engine, RAG, and SQLite CRM
+- `Tab1_SalesFlow_N8N/` — 6 N8N automation workflow JSON files (72 nodes)
+- `tests/` — Automated pytest unit & integration tests
 - `Vinay_Bhardwaj_IIT_Jammu_Final_Report.pdf` — Project report
-- `Vinay_Bhardwaj_IIT_Capstone_Submission.zip` — Packaged submission
 
 ---
 

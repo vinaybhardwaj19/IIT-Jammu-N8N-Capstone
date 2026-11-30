@@ -38,7 +38,7 @@
           "parameters": [
             {
               "name": "key",
-              "value": "AIzaSyMockKeyForGeminiValidation"
+              "value": "={{ $env.GEMINI_API_KEY }}"
             }
           ]
         },

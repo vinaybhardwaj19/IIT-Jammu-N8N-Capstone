@@ -76,18 +76,19 @@ Format: Provide clear, actionable responses with structured rebuttal breakdowns 
         message = task.get("message", "")
         lead_context = task.get("lead_context", {})
         mode = task.get("mode", "chat")
+        session_id = task.get("session_id") or lead_context.get("lead_id") or lead_context.get("company") or "default_chat"
         
         # Detect objection type
         objection_type = self._classify_objection(message)
         
         if mode == "chat":
-            return self._handle_chat(message, lead_context, objection_type)
+            return self._handle_chat(message, lead_context, objection_type, session_id=session_id)
         elif mode == "handle_objection":
             return self._handle_objection(message, lead_context, objection_type)
         elif mode == "roleplay":
-            return self._roleplay_mode(message)
+            return self._roleplay_mode(message, session_id=session_id)
         else:
-            return self._handle_chat(message, lead_context, objection_type)
+            return self._handle_chat(message, lead_context, objection_type, session_id=session_id)
     
     def _classify_objection(self, message: str) -> str:
         """Classify the type of objection."""
@@ -97,7 +98,7 @@ Format: Provide clear, actionable responses with structured rebuttal breakdowns 
                 return obj_type
         return "general"
     
-    def _handle_chat(self, message: str, lead_context: dict, objection_type: str) -> dict:
+    def _handle_chat(self, message: str, lead_context: dict, objection_type: str, session_id: str = "default_chat") -> dict:
         """Handle conversational chat mode — like ChatGPT for sales."""
         company = lead_context.get("company", "your company")
         name = lead_context.get("first_name", "")
@@ -117,7 +118,7 @@ Provide:
 2. The technique you used
 3. A follow-up question to keep them engaged"""
         
-        response_text = self.think(prompt, temperature=0.6)
+        response_text = self.think(prompt, temperature=0.6, session_id=session_id, use_memory=True)
         
         return {
             "agent": self.name,
@@ -183,7 +184,7 @@ Provide a complete objection handling playbook as JSON:
             "timestamp": __import__('datetime').datetime.now().isoformat()
         }
     
-    def _roleplay_mode(self, message: str) -> dict:
+    def _roleplay_mode(self, message: str, session_id: str = "roleplay") -> dict:
         """Sales training roleplay — AI acts as a difficult prospect."""
         prompt = f"""You are playing the role of a DIFFICULT B2B prospect during a sales call.
 The sales rep just said: "{message}"
@@ -197,7 +198,7 @@ Respond as a skeptical, busy VP of Sales who:
 Return JSON with a realistic prospect response that challenges the sales rep and a brief coaching tip based only on this exchange:
 {{"prospect_response":"...","coaching_tip":"..."}}"""
         
-        response = self.think(prompt, temperature=0.8)
+        response = self.think(prompt, temperature=0.8, session_id=f"roleplay:{session_id}", use_memory=True)
         try:
             json_start, json_end = response.find("{"), response.rfind("}") + 1
             roleplay = json.loads(response[json_start:json_end])

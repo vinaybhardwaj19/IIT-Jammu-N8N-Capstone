@@ -39,14 +39,62 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 
 
 def run_demo():
-    """Run Capstone Demonstration Scenarios using the master orchestrator."""
+    """Run all 4 Capstone Demonstration Scenarios using the master orchestrator and platform modules."""
     from Tab2_SalesAI_Agents.main import SalesAIOrchestrator, DEMO_LEADS, print_banner
+    from salesai_agents.loop_engineering import loop_engine
+    from tools.crm_database import create_approval_request, process_approval_decision
+
     print_banner()
     orchestrator = SalesAIOrchestrator()
-    print("\n🎯 Running Capstone Demonstration Scenarios with sample leads...\n")
-    orchestrator.run_full_pipeline(DEMO_LEADS[0])
+    print("\n🎯 Running All 4 Capstone Demonstration Scenarios...\n")
+
+    print("── Scenario 1: Full Multi-Agent SDR Pipeline ──")
+    pipe_res = orchestrator.run_full_pipeline(DEMO_LEADS[0])
+    lead = DEMO_LEADS[0]
+
+    print("\n── Scenario 2: Multi-Turn Conversational Memory (Objection Handling) ──")
+    turn1 = orchestrator.objection_agent.run({
+        "message": "We already use HubSpot, why switch?",
+        "lead_context": {"company": lead["company"], "first_name": lead["full_name"].split()[0]},
+        "mode": "handle_objection",
+    })
+    turn2 = orchestrator.objection_agent.run({
+        "message": "Can we keep our existing workflows during migration?",
+        "lead_context": {"company": lead["company"], "first_name": lead["full_name"].split()[0]},
+        "mode": "chat",
+    })
+    print(f"  Turn 1 Strategy: {turn1.get('technique_used', 'Consultative Reframe')}")
+    print(f"  Turn 2 Memory Entries: {len(orchestrator.objection_agent.memory)}")
+
+    print("\n── Scenario 3: Loop Engineering (Plan → Act → Evaluate → Refine) ──")
+    loop_res = loop_engine.optimize_outreach_loop(lead, pipe_res.get("research", {}).get("intelligence", {}), max_iterations=3)
+    print(f"  Mode: {loop_res.get('execution_mode')} | Iterations: {loop_res.get('total_iterations')} | Reply Boost: {loop_res.get('reply_multiplier')}")
+
+    print("\n── Scenario 4: Human-in-the-Loop (HITL) Approval & Rejection Gate ──")
+    req_ok = create_approval_request(
+        item_type="proposal",
+        title=f"Demo Proposal — {lead['company']}",
+        ai_draft="Enterprise proposal draft awaiting human review.",
+        lead_id=lead["lead_id"],
+        lead_name=lead["full_name"],
+        lead_company=lead["company"],
+        lead_email=lead["email"],
+    )
+    dec_ok = process_approval_decision(req_ok["approval_token"], decision="approve", feedback="Demo approved", reviewed_by="Demo Evaluator")
+    req_rej = create_approval_request(
+        item_type="email",
+        title=f"Demo Rejection Test — {lead['company']}",
+        ai_draft="Draft requiring revision.",
+        lead_id=lead["lead_id"],
+        lead_name=lead["full_name"],
+        lead_company=lead["company"],
+        lead_email=lead["email"],
+    )
+    dec_rej = process_approval_decision(req_rej["approval_token"], decision="reject", feedback="Needs tighter ROI hook", reviewed_by="Demo Evaluator")
+    print(f"  Approve Decision: {dec_ok.get('decision')} | Reject Decision: {dec_rej.get('decision')}")
+
     print("\n" + "=" * 65)
-    print("  Scenario Demonstration complete!")
+    print("  All 4 Capstone Demonstration Scenarios complete!")
     print("=" * 65 + "\n")
 
 
@@ -61,7 +109,7 @@ def run_tests():
         print("\n⚠️ System health check reported issues.")
 
     print("\n" + "=" * 65)
-    print("  STEP 2: Pytest Full Test Suite (16 Platform & Loop Tests)")
+    print("  STEP 2: Pytest Full Test Suite (tests/)")
     print("=" * 65 + "\n")
     ret = subprocess.run([sys.executable, "-m", "pytest", "tests", "-v"], cwd=ROOT)
     return ret.returncode == 0 and health_ok

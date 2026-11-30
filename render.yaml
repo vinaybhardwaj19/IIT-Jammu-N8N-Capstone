@@ -19,21 +19,29 @@ services:
       - key: ENVIRONMENT
         value: production
       - key: PORT
-        value: 10000
+        value: "10000"
       - key: WEB_CONCURRENCY
-        value: "4"
+        value: "1"
       - key: AI_PROVIDER
         value: gemini
       - key: AI_HIGH_LOAD_FALLBACK
         value: "true"
-      # Live Verified SMTP Configuration (TLS Delivery + Online Viewer)
+      - key: API_AUTH_TOKEN
+        generateValue: true
+      - key: WEBHOOK_HMAC_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      # Optional SMTP Relay Configuration (set in Render Dashboard)
       - key: SMTP_HOST
-        value: smtp.ethereal.email
+        value: smtp.gmail.com
       - key: SMTP_PORT
         value: "587"
       - key: SMTP_USER
-        value: s2apuxrhufdlx7ye@ethereal.email
+        sync: false
       - key: SMTP_PASSWORD
-        value: tChtVBH7cNEXWv2hCh
+        sync: false
       - key: SMTP_FROM_NAME
         value: SalesAI SDR | SalesFlow CRM

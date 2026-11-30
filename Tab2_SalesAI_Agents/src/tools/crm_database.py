@@ -180,6 +180,12 @@ def init_database(force: bool = False):
 
 # ── Lead CRUD ─────────────────────────────────────────────────
 
+def generate_lead_id() -> str:
+    """Generate a collision-resistant lead identifier."""
+    import secrets
+    return f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S%f')[:18]}-{secrets.token_hex(2).upper()}"
+
+
 def upsert_lead(lead_data: dict) -> str:
     """Insert or update a lead. Returns lead_id."""
     init_database()
@@ -189,18 +195,40 @@ def upsert_lead(lead_data: dict) -> str:
     conn = get_connection()
     c = conn.cursor()
 
-    if not lead_id and lead_data.get("email"):
+    email_val = (lead_data.get("email") or "").strip()
+    if not lead_id and email_val:
         existing_by_email = c.execute(
-            "SELECT lead_id FROM leads WHERE email = ?", (lead_data.get("email"),)
+            "SELECT lead_id FROM leads WHERE LOWER(email) = LOWER(?)", (email_val,)
         ).fetchone()
         if existing_by_email:
             lead_id = existing_by_email[0]
 
     if not lead_id:
-        lead_id = f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S%f')[:18]}"
+        lead_id = generate_lead_id()
 
-    existing = c.execute("SELECT lead_id FROM leads WHERE lead_id=?", (lead_id,)).fetchone()
+    existing = c.execute("SELECT * FROM leads WHERE lead_id=?", (lead_id,)).fetchone()
     if existing:
+        existing_dict = dict(existing)
+
+        def _merge_str(key: str, default: Optional[str] = None, fallback_key: Optional[str] = None) -> Optional[str]:
+            val = lead_data.get(key)
+            if (val is None or val == "") and fallback_key:
+                val = lead_data.get(fallback_key)
+            if val is not None and val != "":
+                return val
+            prev = existing_dict.get(key)
+            return prev if prev not in (None, "") else default
+
+        def _merge_int(key: str, default: int = 0) -> int:
+            val = lead_data.get(key)
+            if val is not None and val != "":
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    pass
+            prev = existing_dict.get(key)
+            return int(prev) if prev is not None else default
+
         c.execute("""
             UPDATE leads SET
                 full_name=?, role=?, email=?, phone=?, company=?, industry=?,
@@ -209,14 +237,24 @@ def upsert_lead(lead_data: dict) -> str:
                 estimated_deal_size=?, assigned_to=?, updated_at=?
             WHERE lead_id=?
         """, (
-            lead_data.get("full_name"), lead_data.get("role"), lead_data.get("email"),
-            lead_data.get("phone"), lead_data.get("company"), lead_data.get("industry"),
-            lead_data.get("website"), lead_data.get("budget"), lead_data.get("source"),
-            lead_data.get("notes"), lead_data.get("pipeline_stage", "New Lead"),
-            lead_data.get("lead_temperature", "Cold"),
-            lead_data.get("composite_score", 0), lead_data.get("deal_probability", 0),
-            lead_data.get("estimated_deal_size"), lead_data.get("assigned_to", "Unassigned"),
-            now, lead_id
+            _merge_str("full_name"),
+            _merge_str("role"),
+            _merge_str("email"),
+            _merge_str("phone"),
+            _merge_str("company"),
+            _merge_str("industry"),
+            _merge_str("website"),
+            _merge_str("budget"),
+            _merge_str("source"),
+            _merge_str("notes"),
+            _merge_str("pipeline_stage", default="New Lead", fallback_key="stage"),
+            _merge_str("lead_temperature", default="Cold"),
+            _merge_int("composite_score", default=0),
+            _merge_int("deal_probability", default=0),
+            _merge_str("estimated_deal_size"),
+            _merge_str("assigned_to", default="Unassigned"),
+            now,
+            lead_id,
         ))
     else:
         c.execute("""
@@ -230,10 +268,10 @@ def upsert_lead(lead_data: dict) -> str:
             lead_data.get("email"), lead_data.get("phone"), lead_data.get("company"),
             lead_data.get("industry"), lead_data.get("website"), lead_data.get("budget"),
             lead_data.get("source"), lead_data.get("notes"),
-            lead_data.get("pipeline_stage", "New Lead"),
-            lead_data.get("lead_temperature", "Cold"),
+            lead_data.get("pipeline_stage") or lead_data.get("stage") or "New Lead",
+            lead_data.get("lead_temperature") or "Cold",
             lead_data.get("composite_score", 0), lead_data.get("deal_probability", 0),
-            lead_data.get("estimated_deal_size"), lead_data.get("assigned_to", "Unassigned"),
+            lead_data.get("estimated_deal_size"), lead_data.get("assigned_to") or "Unassigned",
             now, now
         ))
     conn.commit()
@@ -277,7 +315,9 @@ def get_all_leads(stage: str = None, temperature: str = None, limit: int = 100) 
         filters.append("lead_temperature=?"); vals.append(temperature)
     if filters:
         query += " WHERE " + " AND ".join(filters)
-    query += f" ORDER BY created_at DESC LIMIT {limit}"
+    query += " ORDER BY created_at DESC LIMIT ?"
+    safe_limit = max(1, min(int(limit), 1000))
+    vals.append(safe_limit)
     rows = conn.execute(query, vals).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -478,13 +518,18 @@ def get_meetings(lead_id: str) -> List[Dict]:
 
 # ── Objection Log ──────────────────────────────────────────────
 
-def log_objection(lead_id: str, objection_text: str, obj_type: str, rebuttal: str, outcome: str = ""):
+def log_objection(lead_id: Optional[str], objection_text: str, obj_type: str, rebuttal: str, outcome: str = ""):
     init_database()
     conn = get_connection()
+    safe_lead_id = (lead_id or "").strip() or None
+    if safe_lead_id is not None:
+        exists = conn.execute("SELECT 1 FROM leads WHERE lead_id=?", (safe_lead_id,)).fetchone()
+        if not exists:
+            safe_lead_id = None
     conn.execute("""
         INSERT INTO objections (lead_id, objection_text, objection_type, rebuttal_used, outcome, logged_at)
         VALUES (?,?,?,?,?,?)
-    """, (lead_id, objection_text, obj_type, rebuttal, outcome, datetime.now().isoformat()))
+    """, (safe_lead_id, objection_text, obj_type, rebuttal, outcome, datetime.now().isoformat()))
     conn.commit()
     conn.close()
 
@@ -522,7 +567,7 @@ def create_approval_request(
         if not existing_lead:
             c.execute("""
                 INSERT OR IGNORE INTO leads (
-                    lead_id, full_name, email, company, deal_amount, pipeline_stage, created_at, updated_at
+                    lead_id, full_name, email, company, estimated_deal_size, pipeline_stage, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, 'New Lead', ?, ?)
             """, (
                 lead_id,
@@ -830,9 +875,5 @@ Phone: +1-555-0199"""
         create_approval_request(**item)
 
 
-# Seed on database initialization
-seed_default_hitl_queue()
-
-
-# Initialize on import
+# Ensure schema exists without mutating data (demo seeding runs explicitly at app startup)
 init_database()

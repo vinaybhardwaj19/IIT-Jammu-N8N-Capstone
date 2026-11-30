@@ -24,6 +24,8 @@ Endpoints:
 import os
 import sys
 import json
+import hmac
+import hashlib
 from datetime import datetime
 from typing import Optional, Dict, Any
 
@@ -39,14 +41,14 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
         pass
 
 import sqlite3
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel, Field
 import uvicorn
 
 # Import agents
-from salesai_agents.base import OPENAI_API_KEY
+from salesai_agents.base import OPENAI_API_KEY, get_last_ai_meta
 from salesai_agents.prospect_research_agent import ProspectResearchAgent
 from salesai_agents.lead_qualification_agent import LeadQualificationAgent
 from salesai_agents.email_writer_agent import EmailWriterAgent
@@ -54,18 +56,22 @@ from salesai_agents.objection_crm_agents import ObjectionHandlerAgent
 from salesai_agents.crm_manager_agent import CRMManagerAgent
 from salesai_agents.meeting_coordinator_agent import MeetingCoordinatorAgent
 from salesai_agents.deal_health_agent import DealHealthAgent
+from salesai_agents.outreach_evaluator_agent import OutreachEvaluatorAgent
 from tools.knowledge_rag import query_battlecard, get_roi_summary, search_sales_knowledge, BATTLECARDS
 from tools.crm_database import (
-    get_connection, db_session,
+    get_connection, db_session, generate_lead_id,
     get_all_leads, get_pipeline_stats, upsert_lead, get_lead,
     update_lead_stage, init_database, log_activity, get_activities,
     get_pending_approvals, get_approval_history, process_approval_decision,
     create_approval_request, seed_default_hitl_queue, get_approval_by_token
 )
 from tools.email_sender import send_cold_email, simulate_email_send, get_smtp_status
+from tools.web_research import verify_real_lead
 from workflow_node_engine import run_node_pipeline
 
 init_database()
+if os.getenv("ENVIRONMENT", "development").strip().lower() != "production":
+    seed_default_hitl_queue()
 
 def get_db():
     """FastAPI dependency yielding an isolated, thread-safe SQLite connection per request."""
@@ -79,6 +85,60 @@ def get_db():
     finally:
         conn.close()
 
+def _is_production() -> bool:
+    return os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return ""
+
+
+def require_hitl_auth(
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> None:
+    """Enforce API token auth on mutating HITL endpoints when configured or in production."""
+    expected = (os.getenv("API_AUTH_TOKEN") or os.getenv("HITL_API_TOKEN") or "").strip()
+    if not expected:
+        if _is_production():
+            raise HTTPException(
+                status_code=503,
+                detail="HITL mutating endpoints require API_AUTH_TOKEN in production.",
+            )
+        return
+    candidate = (x_api_key or _extract_bearer_token(authorization) or "").strip()
+    if not candidate or not hmac.compare_digest(candidate, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized: valid API_AUTH_TOKEN required.")
+
+
+async def require_webhook_auth(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_webhook_secret: Optional[str] = Header(default=None),
+    x_hub_signature_256: Optional[str] = Header(default=None),
+) -> None:
+    """Verify shared secret or HMAC-SHA256 signature on /webhook/n8n when configured or in production."""
+    expected = (os.getenv("WEBHOOK_HMAC_SECRET") or os.getenv("WEBHOOK_SECRET") or "").strip()
+    if not expected:
+        if _is_production():
+            raise HTTPException(
+                status_code=503,
+                detail="Webhook endpoint requires WEBHOOK_HMAC_SECRET or WEBHOOK_SECRET in production.",
+            )
+        return
+    candidate = (x_webhook_secret or _extract_bearer_token(authorization) or "").strip()
+    if candidate and hmac.compare_digest(candidate, expected):
+        return
+    if x_hub_signature_256 and x_hub_signature_256.startswith("sha256="):
+        body = await request.body()
+        digest = "sha256=" + hmac.new(expected.encode("utf-8"), body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(x_hub_signature_256.strip(), digest):
+            return
+    raise HTTPException(status_code=401, detail="Unauthorized webhook request.")
+
+
 # ── App Setup ─────────────────────────────────────────────────
 app = FastAPI(
     title="SalesAI SDR API",
@@ -88,10 +148,21 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
+_raw_origins = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:7860,http://127.0.0.1:7860,http://localhost:8000,http://127.0.0.1:8000",
+).strip()
+_allowed_origins = [o.strip().rstrip("/") for o in _raw_origins.split(",") if o.strip()]
+for _cloud_env in ("RENDER_EXTERNAL_URL", "FIREBASE_HOSTING_URL"):
+    _cloud_origin = os.getenv(_cloud_env, "").strip().rstrip("/")
+    if _cloud_origin and _cloud_origin not in _allowed_origins:
+        _allowed_origins.append(_cloud_origin)
+_allow_wildcard = "*" in _allowed_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=["*"] if _allow_wildcard else _allowed_origins,
+    allow_credentials=False if _allow_wildcard else True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -127,6 +198,7 @@ def agents():
             "research":  ProspectResearchAgent(),
             "qualify":   LeadQualificationAgent(),
             "email":     EmailWriterAgent(),
+            "evaluator": OutreachEvaluatorAgent(),
             "objection": ObjectionHandlerAgent(),
             "crm":       CRMManagerAgent(),
             "meeting":   MeetingCoordinatorAgent(),
@@ -136,6 +208,14 @@ def agents():
 
 
 # ── Pydantic Models ───────────────────────────────────────────
+
+class VerifyLeadRequest(BaseModel):
+    full_name: str = ""
+    company: str
+    email: str
+    website: str = ""
+    industry: str = ""
+
 
 class ResearchRequest(BaseModel):
     company_name: str
@@ -266,15 +346,143 @@ def health_check(db: sqlite3.Connection = Depends(get_db)):
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),
         "agent_runtime": "OpenAI Agents SDK",
-        "agent_model": os.getenv("OPENAI_AGENT_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash")),
+        "agent_model": os.getenv("OPENAI_AGENT_MODEL", os.getenv("GEMINI_MODEL", "gemini-2.5-flash")),
         "openai_api_key_configured": bool(OPENAI_API_KEY),
-        "agents": ["research", "qualify", "email", "objection", "crm", "meeting", "health"],
+        "agents": ["research", "qualify", "email", "evaluator", "objection", "crm", "meeting", "health"],
         "database": "salesai.db",
         "sqlite_wal_mode": True,
         "total_leads": total_leads,
         "smtp": smtp.get("status"),
         "version": "2.0.0"
     }
+
+
+# ── Real Lead Verification & Research Endpoints ───────────────
+
+@app.post("/api/lead/verify")
+def verify_lead_endpoint(req: VerifyLeadRequest):
+    """Verify a lead live on the internet (syntax, DNS/MX, website reachability, Wikipedia, news)."""
+    try:
+        return verify_real_lead(
+            full_name=req.full_name,
+            company=req.company,
+            email=req.email,
+            website=req.website,
+            industry=req.industry,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/lead/verify-and-process")
+def verify_and_process_lead(req: PipelineRequest):
+    """Verify a lead live online, then run AI research, BANT qualification, and SQLite CRM persistence."""
+    try:
+        lead = req.model_dump()
+        if not lead.get("lead_id"):
+            lead["lead_id"] = generate_lead_id()
+
+        verification = verify_real_lead(
+            full_name=lead.get("full_name", ""),
+            company=lead.get("company", ""),
+            email=lead.get("email", ""),
+            website=lead.get("website", ""),
+            industry=lead.get("industry", ""),
+        )
+        if not lead.get("website") and verification.get("website_checked"):
+            lead["website"] = verification["website_checked"]
+
+        if not verification.get("is_real_lead"):
+            return {
+                "status": "rejected_unverified",
+                "lead_id": lead["lead_id"],
+                "verification": verification,
+                "composite_score": 0,
+                "lead_temperature": "Unverified",
+                "qualification_status": "UNVERIFIED_OR_FAKE",
+                "saved_to_db": False,
+                "ai_provider": "none",
+                "fallback_mode": False,
+                "summary": {
+                    "lead_id": lead["lead_id"],
+                    "company": lead.get("company", ""),
+                    "verified_status": verification.get("verified_status"),
+                    "verification_score": verification.get("verification_score", 0),
+                    "bant_score": 0,
+                    "temperature": "Unverified",
+                    "qualification_status": "UNVERIFIED_OR_FAKE",
+                    "warnings": verification.get("warnings", []),
+                    "saved_to_db": False,
+                },
+            }
+
+        agent_pool = agents()
+        intel = verification.get("enrichment", {})
+        merged_intel = {
+            "live_enrichment": intel,
+            "verification": {
+                "verified_status": verification["verified_status"],
+                "verification_score": verification["verification_score"],
+                "mx_records_found": verification["mx_records_found"],
+                "website_live": verification["website_live"],
+            },
+        }
+
+        qual_result = agent_pool["qualify"].run({"lead": lead, "intelligence": merged_intel})
+        qual_meta = get_last_ai_meta()
+        qual = qual_result.get("qualification", {}) or {}
+        score = int(qual.get("composite_score", 0) or 0)
+        temp = qual.get("lead_temperature", "Cold")
+        qual_status = qual.get("qualification_status", "UNKNOWN")
+
+        lead.update({
+            "composite_score": score,
+            "lead_temperature": temp,
+            "pipeline_stage": "Qualified" if score >= 60 else "New Lead",
+            "deal_probability": qual.get("deal_probability", 0),
+            "estimated_deal_size": qual.get("estimated_deal_size", ""),
+            "source": lead.get("source") or "live-lead-verifier",
+        })
+        crm_result = agent_pool["crm"].run({"action": "log_lead", "data": lead})
+        saved_lead_id = crm_result.get("lead_id") or lead["lead_id"]
+        log_activity(
+            saved_lead_id,
+            "verified_and_scored",
+            f"Verified ({verification['verified_status']}, {verification['verification_score']}/100) | BANT {score}/100 ({temp}) via {qual_meta.get('provider')}",
+        )
+
+        return {
+            "status": "success",
+            "lead_id": saved_lead_id,
+            "verification": verification,
+            "research": {"status": "success", "intelligence": merged_intel},
+            "qualification": qual_result,
+            "crm": crm_result,
+            "composite_score": score,
+            "lead_temperature": temp,
+            "qualification_status": qual_status,
+            "ai_provider": qual_meta.get("provider", "unknown"),
+            "fallback_mode": bool(qual_meta.get("fallback_mode")),
+            "saved_to_db": True,
+            "summary": {
+                "lead_id": saved_lead_id,
+                "company": lead["company"],
+                "verified_status": verification["verified_status"],
+                "verification_score": verification["verification_score"],
+                "mx_records_found": verification["mx_records_found"],
+                "website_live": verification["website_live"],
+                "bant_score": score,
+                "temperature": temp,
+                "qualification_status": qual_status,
+                "deal_size": qual.get("estimated_deal_size", "Unknown"),
+                "win_probability": qual.get("deal_probability", 0),
+                "ai_provider": qual_meta.get("provider", "unknown"),
+                "fallback_mode": bool(qual_meta.get("fallback_mode")),
+                "saved_to_db": True,
+            },
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ── Research Endpoints ────────────────────────────────────────
@@ -301,9 +509,9 @@ def research_prospect(req: ResearchRequest):
 def qualify_lead(req: QualifyRequest):
     """Qualify a lead using BANT + ICP framework. Auto-saves to CRM."""
     try:
-        lead_data = req.dict()
+        lead_data = req.model_dump()
         if not lead_data.get("lead_id"):
-            lead_data["lead_id"] = f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+            lead_data["lead_id"] = generate_lead_id()
 
         result = agents()["qualify"].run({"lead": lead_data, "intelligence": {}})
         qual = result.get("qualification", {})
@@ -333,7 +541,7 @@ def generate_email(req: EmailRequest):
     """Generate and optionally send a personalized email."""
     try:
         lead_data = {
-            "lead_id": req.lead_id or f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+            "lead_id": req.lead_id or generate_lead_id(),
             "full_name": req.full_name, "company": req.company,
             "role": req.role, "industry": req.industry, "email": req.email
         }
@@ -413,7 +621,7 @@ def schedule_meeting(req: MeetingRequest):
     """Schedule a meeting + generate agenda + ICS file."""
     try:
         lead_data = {
-            "lead_id": req.lead_id or f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+            "lead_id": req.lead_id or generate_lead_id(),
             "full_name": req.full_name, "company": req.company,
             "role": req.role, "email": req.email
         }
@@ -477,7 +685,12 @@ def chat_with_agent(req: ChatRequest):
     try:
         result = agents()["objection"].run({
             "message": req.message,
-            "lead_context": {"company": req.lead_company, "first_name": req.lead_name.split()[0] if req.lead_name else ""},
+            "lead_context": {
+                "lead_id": req.lead_id,
+                "company": req.lead_company,
+                "first_name": req.lead_name.split()[0] if req.lead_name else "",
+            },
+            "session_id": req.lead_id or req.lead_company or "api-chat",
             "mode": req.mode
         })
         return result
@@ -503,18 +716,19 @@ def handle_objection(req: ObjectionRequest):
 @app.post("/api/pipeline/full")
 def run_full_pipeline(req: PipelineRequest):
     """
-    Run the complete 5-agent SDR pipeline:
-    Research → Qualify → Email → Meeting → CRM
+    Run the complete multi-agent SDR pipeline:
+    Research → Qualify → Email → Evaluate → [HITL Gate] → Meeting → CRM
     """
     try:
-        lead = req.dict()
+        lead = req.model_dump()
         if not lead.get("lead_id"):
-            lead["lead_id"] = f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+            lead["lead_id"] = generate_lead_id()
 
+        agent_pool = agents()
         results = {"lead_id": lead["lead_id"], "pipeline_start": datetime.now().isoformat()}
 
         # 1. Research
-        research = agents()["research"].run({
+        research = agent_pool["research"].run({
             "company_name": lead["company"],
             "contact_name": lead["full_name"],
             "contact_role": lead.get("role", ""),
@@ -525,7 +739,7 @@ def run_full_pipeline(req: PipelineRequest):
         intel = research.get("intelligence", {})
 
         # 2. Qualify
-        qual_result = agents()["qualify"].run({"lead": lead, "intelligence": intel})
+        qual_result = agent_pool["qualify"].run({"lead": lead, "intelligence": intel})
         results["qualification"] = qual_result
         qual = qual_result.get("qualification", {})
 
@@ -539,16 +753,27 @@ def run_full_pipeline(req: PipelineRequest):
         })
 
         # 3. Email
-        email_result = agents()["email"].run({
+        email_result = agent_pool["email"].run({
             "lead": lead, "intelligence": intel, "qualification": qual,
             "email_type": "cold",
             "sender_name": "Vinay Bhardwaj",
             "sender_title": "Account Executive, SalesFlow CRM"
         })
         results["email"] = email_result
+        email_payload = email_result.get("email", {})
+
+        # 3b. Outreach Reflection Audit (8-Point Rubric)
+        evaluator = agent_pool.get("evaluator") or OutreachEvaluatorAgent()
+        eval_result = evaluator.run({
+            "email_body": email_payload.get("email_body", email_payload.get("plain_text_version", "")),
+            "subject_line": email_payload.get("subject_line_a", ""),
+            "lead": lead,
+            "intelligence": intel,
+        })
+        results["evaluation"] = eval_result
 
         # 4. Meeting
-        meeting_result = agents()["meeting"].run({
+        meeting_result = agent_pool["meeting"].run({
             "action": "schedule", "lead": lead,
             "intelligence": intel, "qualification": qual,
             "meeting_type": "discovery"
@@ -556,23 +781,49 @@ def run_full_pipeline(req: PipelineRequest):
         results["meeting"] = meeting_result
 
         # 5. CRM
-        crm_result = agents()["crm"].run({"action": "log_lead", "data": lead})
+        crm_result = agent_pool["crm"].run({"action": "log_lead", "data": lead})
         results["crm"] = crm_result
+        saved_lead_id = crm_result.get("lead_id") or lead["lead_id"]
+
+        # 6. Human-in-the-Loop (HITL) Gate for Hot / High-Score leads
+        hitl_item = None
+        composite_score = int(qual.get("composite_score", 0) or 0)
+        if qual.get("lead_temperature") == "Hot" or composite_score >= 70:
+            hitl_item = create_approval_request(
+                item_type="cold_email",
+                title=f"Outreach Approval — {lead['company']} ({email_payload.get('subject_line_a', 'Cold Outreach')})",
+                ai_draft=email_payload.get("plain_text_version") or email_payload.get("email_body", ""),
+                lead_id=saved_lead_id,
+                lead_name=lead.get("full_name", ""),
+                lead_company=lead.get("company", ""),
+                lead_email=lead.get("email", ""),
+                deal_amount=qual.get("estimated_deal_size") or "$45,000",
+                risk_level="Medium",
+                ai_confidence_score=int(eval_result.get("total_score", 85) or 85),
+            )
+            results["hitl_approval"] = hitl_item
 
         results["pipeline_end"] = datetime.now().isoformat()
         results["status"] = "success"
 
         # Build summary
         results["summary"] = {
-            "lead_id": lead["lead_id"],
+            "lead_id": saved_lead_id,
             "company": lead["company"],
-            "bant_score": qual.get("composite_score", 0),
+            "bant_score": composite_score,
             "temperature": qual.get("lead_temperature", "Unknown"),
             "qualification_status": qual.get("qualification_status", "UNKNOWN"),
             "deal_size": qual.get("estimated_deal_size", "Unknown"),
             "win_probability": qual.get("deal_probability", 0),
-            "email_subject": email_result.get("email", {}).get("subject_line_a", "N/A"),
-            "estimated_reply_rate": email_result.get("email", {}).get("estimated_reply_rate", "N/A"),
+            "email_subject": email_payload.get("subject_line_a", "N/A"),
+            "estimated_reply_rate": (
+                f"{eval_result.get('predicted_metrics', {}).get('predicted_reply_rate_pct')}%"
+                if eval_result.get("predicted_metrics")
+                else email_payload.get("estimated_reply_rate", "N/A")
+            ),
+            "outreach_audit_score": eval_result.get("total_score"),
+            "outreach_verdict": eval_result.get("verdict"),
+            "hitl_approval_token": hitl_item.get("approval_token") if hitl_item else None,
             "booking_link": meeting_result.get("booking_link", "N/A"),
             "suggested_meeting_time": meeting_result.get("suggested_times", [{}])[0].get("formatted", "N/A") if meeting_result.get("suggested_times") else "N/A",
             "crm_id": crm_result.get("lead_id", "N/A"),
@@ -587,8 +838,8 @@ def run_full_pipeline(req: PipelineRequest):
 # ── CRM Endpoints ─────────────────────────────────────────────
 
 @app.get("/api/leads")
-def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, limit: int = 50, db: sqlite3.Connection = Depends(get_db)):
-    """Get all leads with optional filters using isolated db session."""
+def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, limit: int = 50):
+    """Get all leads with optional filters."""
     try:
         leads = get_all_leads(stage=stage, temperature=temperature, limit=limit)
         return {"leads": leads, "count": len(leads), "timestamp": datetime.now().isoformat()}
@@ -596,7 +847,7 @@ def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, l
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/leads/{lead_id}")
-def get_lead_detail(lead_id: str, db: sqlite3.Connection = Depends(get_db)):
+def get_lead_detail(lead_id: str):
     """Get full lead profile with activities, emails, meetings."""
     result = agents()["crm"].run({"action": "get_lead", "data": {"lead_id": lead_id}})
     if result.get("status") == "error":
@@ -604,18 +855,18 @@ def get_lead_detail(lead_id: str, db: sqlite3.Connection = Depends(get_db)):
     return result
 
 @app.post("/api/leads")
-def create_lead(req: AddLeadRequest, db: sqlite3.Connection = Depends(get_db)):
+def create_lead(req: AddLeadRequest):
     """Add a new lead to CRM."""
     try:
-        lead_data = req.dict()
-        lead_data["lead_id"] = f"LEAD-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        lead_data = req.model_dump()
+        lead_data["lead_id"] = generate_lead_id()
         result = agents()["crm"].run({"action": "log_lead", "data": lead_data})
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.patch("/api/leads/{lead_id}/stage")
-def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest, db: sqlite3.Connection = Depends(get_db)):
+def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest):
     """Update a lead's pipeline stage."""
     result = agents()["crm"].run({
         "action": "update_stage",
@@ -626,7 +877,7 @@ def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest, db: sqlite
     return result
 
 @app.get("/api/pipeline/stats")
-def pipeline_stats(db: sqlite3.Connection = Depends(get_db)):
+def pipeline_stats():
     """Get pipeline summary stats."""
     try:
         stats = get_pipeline_stats()
@@ -701,7 +952,7 @@ def get_approval_item(token_or_id: str):
         raise HTTPException(status_code=404, detail=f"Approval request '{token_or_id}' not found.")
     return item
 
-@app.post("/api/hitl/approve")
+@app.post("/api/hitl/approve", dependencies=[Depends(require_hitl_auth)])
 def approve_request(req: HITLDecisionRequest):
     """Approve an AI draft and trigger real action (SMTP email / CRM stage progression)."""
     res = process_approval_decision(
@@ -715,7 +966,7 @@ def approve_request(req: HITLDecisionRequest):
         raise HTTPException(status_code=400, detail=res.get("error", "Approval failed"))
     return res
 
-@app.post("/api/hitl/reject")
+@app.post("/api/hitl/reject", dependencies=[Depends(require_hitl_auth)])
 def reject_request(req: HITLDecisionRequest):
     """Reject an AI draft and record corrective human feedback for the SDR agent."""
     res = process_approval_decision(
@@ -728,7 +979,7 @@ def reject_request(req: HITLDecisionRequest):
         raise HTTPException(status_code=400, detail=res.get("error", "Rejection failed"))
     return res
 
-@app.post("/api/hitl/edit")
+@app.post("/api/hitl/edit", dependencies=[Depends(require_hitl_auth)])
 def edit_and_approve_request(req: HITLDecisionRequest):
     """Save human manager edits and approve with custom terms."""
     if not req.edited_text:
@@ -744,16 +995,18 @@ def edit_and_approve_request(req: HITLDecisionRequest):
         raise HTTPException(status_code=400, detail=res.get("error", "Edit approval failed"))
     return res
 
-@app.post("/api/hitl/seed")
+@app.post("/api/hitl/seed", dependencies=[Depends(require_hitl_auth)])
 def seed_hitl_queue():
-    """Seed test approval items into the HITL queue for live evaluator demonstrations."""
+    """Seed test approval items into the HITL queue for live evaluator demonstrations (disabled in production)."""
+    if _is_production():
+        raise HTTPException(status_code=403, detail="HITL queue seeding is disabled in production.")
     seed_default_hitl_queue()
     return {"status": "seeded", "pending": get_pending_approvals()}
 
 
 # ── N8N Webhook ───────────────────────────────────────────────
 
-@app.post("/webhook/n8n")
+@app.post("/webhook/n8n", dependencies=[Depends(require_webhook_auth)])
 async def n8n_webhook(payload: N8NWebhookPayload, background_tasks: BackgroundTasks):
     """
     Universal N8N webhook receiver.
@@ -805,12 +1058,19 @@ async def n8n_webhook(payload: N8NWebhookPayload, background_tasks: BackgroundTa
             lead_info = data.get("lead", data)
             result = agents()["qualify"].run({"lead": lead_info, "intelligence": data.get("intelligence", {})})
             if lead_info.get("email") or lead_info.get("full_name"):
-                lead_id = upsert_lead(lead_info)
-                score = result.get("score") or result.get("composite_score") or 82
-                update_lead_stage(lead_id, stage="Qualified" if score >= 60 else "New Lead", score=score)
+                qual = result.get("qualification", {})
+                score = int(qual.get("composite_score") if qual.get("composite_score") is not None else (result.get("score") or result.get("composite_score") or 0))
+                temp = qual.get("lead_temperature") or ("Hot" if score >= 75 else ("Warm" if score >= 50 else "Cold"))
+                lead_id = upsert_lead({
+                    **lead_info,
+                    "composite_score": score,
+                    "lead_temperature": temp,
+                    "pipeline_stage": "Qualified" if score >= 60 else "New Lead",
+                })
                 log_activity(lead_id, "bant_scored", f"BANT Qualification via N8N Webhook: {score}/100", "qualified" if score >= 60 else "nurture", "N8N Webhook Bridge")
                 result["lead_id"] = lead_id
                 result["score"] = score
+                result["lead_temperature"] = temp
                 result["pipeline_stage"] = "Qualified" if score >= 60 else "New Lead"
                 result["assigned_rep"] = "Sarah Jenkins (Senior AE)" if score >= 70 else "Marcus Cole (SDR)"
         elif action == "email":

@@ -176,11 +176,16 @@ def wire_handoffs() -> None:
 
 
 def run_agent(agent: Any, prompt: str, temperature: float = 0.3) -> str:
-    """Run an SDK turn, preserving approval interruptions instead of bypassing them."""
-    if not SDK_AVAILABLE or not os.getenv("OPENAI_API_KEY", "").strip():
-        # Live fallback: route through project's multi-provider call_ai (Gemini / Groq)
+    """Run an agent turn via OpenAI Agents SDK when AI_PROVIDER=openai, else route cleanly to call_ai."""
+    provider = os.getenv("AI_PROVIDER", "gemini").strip().lower()
+    use_openai_sdk = (
+        SDK_AVAILABLE
+        and bool(os.getenv("OPENAI_API_KEY", "").strip())
+        and (provider == "openai" or os.getenv("USE_OPENAI_AGENTS_SDK", "").strip() == "1")
+    )
+    if not use_openai_sdk:
+        # Live fallback: route directly through project's multi-provider call_ai (Gemini / Groq / Fallback)
         from salesai_agents.base import call_ai
-        agent_name = getattr(agent, "name", None) or (agent.get("name") if isinstance(agent, dict) else "Agent")
         instructions = getattr(agent, "instructions", "") or (agent.get("instructions", "") if isinstance(agent, dict) else "")
         return call_ai(prompt, system=instructions, temperature=temperature)
 

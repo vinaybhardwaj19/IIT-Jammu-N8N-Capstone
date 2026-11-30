@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents"))
 sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents", "src"))
 
 # ── Agent imports ──────────────────────────────────────────────
-from salesai_agents.base import OPENAI_API_KEY
+from salesai_agents.base import OPENAI_API_KEY, get_last_ai_meta
 from salesai_agents.prospect_research_agent import ProspectResearchAgent
 from salesai_agents.lead_qualification_agent import LeadQualificationAgent
 from salesai_agents.email_writer_agent import EmailWriterAgent
@@ -50,7 +50,8 @@ from tools.crm_database import (
     get_pending_approvals, get_approval_history, process_approval_decision,
     create_approval_request, seed_default_hitl_queue, get_approval_by_token
 )
-from tools.email_sender import send_cold_email, get_smtp_status
+from tools.email_sender import send_cold_email, get_smtp_status, _sanitize_email_html_body
+from tools.web_research import verify_real_lead
 from tools.revops_engine import (
     generate_kanban_board_html, calculate_deterministic_roi,
     generate_risk_matrix_html, move_deal_stage,
@@ -61,8 +62,10 @@ from tools.knowledge_rag import query_battlecard, get_roi_summary, search_sales_
 # ── N8N Workflow files path ────────────────────────────────────
 WORKFLOWS_DIR = os.path.join(ROOT, "Tab1_SalesFlow_N8N", "workflows")
 
-# Initialize DB
+# Initialize DB (seed demo HITL queue only outside production)
 init_database()
+if os.getenv("ENVIRONMENT", "development").strip().lower() != "production":
+    seed_default_hitl_queue()
 
 
 # ══════════════════════════════════════════════════════════════
@@ -90,25 +93,45 @@ def get_agents():
 # ══════════════════════════════════════════════════════════════
 
 SAMPLE_LEAD_IDS = {"LEAD-2026-001", "LEAD-2026-002", "LEAD-2026-003", "LEAD-2026-004"}
-CRM_LEADS = [
-    lead for lead in get_all_leads(limit=500)
-    if lead.get("lead_id")
-    and str(lead.get("source") or "").strip()
-    and lead.get("lead_id") not in SAMPLE_LEAD_IDS
-    and not str(lead.get("lead_id", "")).startswith("LEAD-N8N-")
-]
+
+
+def get_crm_leads() -> List[Dict[str, Any]]:
+    """Query saved non-synthetic CRM leads live from SQLite."""
+    return [
+        lead for lead in get_all_leads(limit=500)
+        if lead.get("lead_id")
+        and str(lead.get("source") or "").strip()
+        and lead.get("lead_id") not in SAMPLE_LEAD_IDS
+        and not str(lead.get("lead_id", "")).startswith("LEAD-N8N-")
+    ]
 
 
 def lead_option_label(lead: dict) -> str:
     return f"{lead.get('full_name') or 'Unnamed contact'} — {lead.get('company') or 'Company not set'} · {lead.get('lead_id')}"
 
 
-LEAD_BY_LABEL = {lead_option_label(lead): lead for lead in CRM_LEADS}
-LEAD_LABELS = ["— Enter manually —"] + list(LEAD_BY_LABEL)
+def get_lead_labels() -> List[str]:
+    return ["— Enter manually —"] + [lead_option_label(lead) for lead in get_crm_leads()]
 
 
 def get_lead_by_label(label: str) -> dict:
-    return dict(LEAD_BY_LABEL.get(label, {}))
+    if not label or label == "— Enter manually —":
+        return {}
+    if " · " in label:
+        candidate_id = label.rsplit(" · ", 1)[-1].strip()
+        if candidate_id:
+            live_lead = get_lead(candidate_id)
+            if live_lead:
+                return dict(live_lead)
+    for lead in get_crm_leads():
+        if lead_option_label(lead) == label:
+            return dict(lead)
+    return {}
+
+
+CRM_LEADS = get_crm_leads()
+LEAD_BY_LABEL = {lead_option_label(lead): lead for lead in CRM_LEADS}
+LEAD_LABELS = ["— Enter manually —"] + list(LEAD_BY_LABEL)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -423,8 +446,8 @@ def render_tech_stack_visual() -> str:
 
 
 def get_crm_lead_choices() -> list[tuple[str, str]]:
-    """Return existing CRM records for the end-to-end pipeline selector."""
-    return [(lead_option_label(lead), str(lead.get("lead_id"))) for lead in CRM_LEADS]
+    """Return existing CRM records live from SQLite for the end-to-end pipeline selector."""
+    return [(lead_option_label(lead), str(lead.get("lead_id"))) for lead in get_crm_leads()]
 
 
 def get_workflow_overview():
@@ -1065,6 +1088,160 @@ def execute_n8n_workflow(
         f"```json\n{response_json}\n```"
     )
     return trace, f"```json\n{response_json}\n```", summary_card
+
+
+def verify_and_run_real_lead(
+    wf_id: str,
+    lead_label: str,
+    custom_name: str,
+    custom_company: str,
+    custom_email: str,
+    custom_role: str,
+    custom_industry: str,
+    custom_budget: str,
+    custom_website: str,
+    custom_notes: str,
+    progress=gr.Progress(),
+):
+    """Verify a lead live on the internet (DNS/MX + website + Wikipedia + news), run live AI BANT, and save to SQLite CRM."""
+    if lead_label == "— Enter manually —" and not all(
+        str(value or "").strip() for value in (custom_name, custom_company, custom_email)
+    ):
+        message = "Enter a contact name, company, and email address before running real lead verification."
+        return f"### Verification paused\n\n> {message}", "{}", (
+            '<div class="workflow-summary-card error"><div class="summary-status-badge error">INPUT REQUIRED</div>'
+            f"<p>{escape(message)}</p></div>"
+        )
+
+    lead = _workflow_lead(
+        lead_label, custom_name, custom_company, custom_email, custom_role,
+        custom_industry, custom_budget, custom_notes,
+    )
+    if str(custom_website or "").strip():
+        lead["website"] = str(custom_website).strip()
+
+    if progress:
+        progress(0.2, desc="Verifying email domain, MX records, website & public web data...")
+    verification = verify_real_lead(
+        full_name=str(lead.get("full_name") or "").strip(),
+        company=str(lead.get("company") or "").strip(),
+        email=str(lead.get("email") or "").strip(),
+        website=str(lead.get("website") or "").strip(),
+        industry=str(lead.get("industry") or "").strip(),
+    )
+    if not lead.get("website") and verification.get("website_checked"):
+        lead["website"] = verification["website_checked"]
+
+    if not verification.get("is_real_lead"):
+        warnings = verification.get("warnings") or ["Domain or email verification failed."]
+        payload_json = json.dumps({"verification": verification, "saved_to_crm": False}, indent=2, ensure_ascii=False, default=str)
+        trace = (
+            f"### Lead Verification Failed (`UNVERIFIED_OR_FAKE`)\n\n"
+            f"- **Contact:** {lead.get('full_name')} ({lead.get('email')})\n"
+            f"- **Company:** {lead.get('company')}\n"
+            f"- **Verification Score:** {verification.get('verification_score', 0)}/100\n"
+            f"- **DNS A Record:** {'Found' if verification.get('dns_a_valid') else 'Not found'}\n"
+            f"- **DNS MX Records:** {'Found' if verification.get('mx_records_found') else 'None'}\n"
+            f"- **Saved to CRM:** No (unverified/fake leads are blocked from CRM)\n\n"
+            f"**Warnings:**\n" + "\n".join(f"- {w}" for w in warnings)
+        )
+        summary_card = f'''<div class="workflow-summary-card error">
+          <div class="summary-card-top">
+            <div class="summary-status-badge error"><span>UNVERIFIED / FAKE LEAD BLOCKED</span></div>
+            <div class="summary-meta-pills"><span class="meta-pill">Verification {verification.get('verification_score', 0)}/100</span><span class="meta-pill">Not saved to CRM</span></div>
+          </div>
+          <div class="summary-card-content">
+            <h4 class="summary-title">{escape(str(lead.get("full_name") or "Unknown"))} · {escape(str(lead.get("company") or "Unknown"))}</h4>
+            <p class="summary-desc">{escape(warnings[0])}</p>
+          </div>
+        </div>'''
+        return trace, f"```json\n{payload_json}\n```", summary_card
+
+    if progress:
+        progress(0.55, desc="Running live AI BANT qualification...")
+    pool = get_agents()
+    merged_intel = {
+        "live_enrichment": verification.get("enrichment", {}),
+        "verification": {
+            "verified_status": verification["verified_status"],
+            "verification_score": verification["verification_score"],
+            "mx_records_found": verification["mx_records_found"],
+            "website_live": verification["website_live"],
+        },
+    }
+    qual_res = pool["qualify"].run({"lead": lead, "intelligence": merged_intel})
+    ai_meta = get_last_ai_meta()
+    qual = qual_res.get("qualification", {}) or {}
+    score = int(qual.get("composite_score", 0) or 0)
+    temp = qual.get("lead_temperature", "Cold")
+
+    if progress:
+        progress(0.85, desc="Saving verified lead to SQLite CRM...")
+    lead.update({
+        "lead_id": lead.get("lead_id") or f"LEAD-REAL-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+        "composite_score": score,
+        "lead_temperature": temp,
+        "pipeline_stage": "Qualified" if score >= 60 else "New Lead",
+        "deal_probability": qual.get("deal_probability", 0),
+        "estimated_deal_size": qual.get("estimated_deal_size", ""),
+        "source": "live-lead-verifier",
+    })
+    crm_res = pool["crm"].run({"action": "log_lead", "data": lead})
+    saved_id = crm_res.get("lead_id") or lead["lead_id"]
+    log_activity(
+        saved_id,
+        "verified_and_scored",
+        f"Verified ({verification['verified_status']}, {verification['verification_score']}/100) | BANT {score}/100 ({temp}) via {ai_meta.get('provider')}",
+    )
+
+    if progress:
+        progress(1.0, desc="Real lead verified, scored, and saved to CRM.")
+
+    provider_label = str(ai_meta.get("provider") or "unknown").upper()
+    if ai_meta.get("fallback_mode"):
+        provider_label += " (FALLBACK)"
+
+    full_result = {
+        "lead_id": saved_id,
+        "verification": verification,
+        "ai_provider": ai_meta.get("provider"),
+        "fallback_mode": ai_meta.get("fallback_mode"),
+        "qualification": qual,
+        "saved_to_crm": True,
+    }
+    payload_json = json.dumps(full_result, indent=2, ensure_ascii=False, default=str)
+
+    mx_list = ", ".join(verification.get("mx_hosts") or []) or "None"
+    tech_list = ", ".join(verification.get("tech_stack_detected") or []) or "None detected"
+    sources_list = ", ".join(verification.get("data_sources") or []) or "dns"
+    trace = (
+        f"### Real Lead Verification & Live AI Result\n\n"
+        f"| Check | Live Result |\n"
+        f"|---|---|\n"
+        f"| **Verification Status** | `{verification['verified_status']}` ({verification['verification_score']}/100) |\n"
+        f"| **Email Domain / MX** | `{verification['domain']}` · MX: `{mx_list}` |\n"
+        f"| **Website Live** | `{'Yes' if verification['website_live'] else 'No'}` ({verification.get('website_title') or verification.get('website_checked') or 'N/A'}) |\n"
+        f"| **Tech Stack Detected** | `{tech_list}` |\n"
+        f"| **Web Sources** | `{sources_list}` (Wikipedia: {'Yes' if verification['wikipedia_found'] else 'No'}, News: {verification['news_count']}) |\n"
+        f"| **AI Provider** | `{provider_label}` |\n"
+        f"| **BANT Score & Tier** | **{score}/100** · `{temp}` · `{qual.get('qualification_status', 'UNKNOWN')}` |\n"
+        f"| **SQLite CRM Record** | Saved (`{saved_id}`) |\n"
+    )
+    summary_card = f'''<div class="workflow-summary-card live">
+      <div class="summary-card-top">
+        <div class="summary-status-badge live"><span class="pulse-dot live"></span><span>REAL LEAD VERIFIED &amp; SAVED</span></div>
+        <div class="summary-meta-pills">
+          <span class="meta-pill">Verify {verification['verification_score']}/100</span>
+          <span class="meta-pill">BANT {score}/100 ({escape(temp)})</span>
+          <span class="meta-pill safe">AI: {escape(provider_label)}</span>
+        </div>
+      </div>
+      <div class="summary-card-content">
+        <h4 class="summary-title">{escape(str(lead.get("full_name")))} · {escape(str(lead.get("company")))}</h4>
+        <p class="summary-desc">Verified <code>{escape(verification['domain'])}</code> (MX: {escape('OK' if verification['mx_records_found'] else 'Missing')}, Website: {escape('Live' if verification['website_live'] else 'Unreachable')}) and saved to CRM as <code>{escape(saved_id)}</code>.</p>
+      </div>
+    </div>'''
+    return trace, f"```json\n{payload_json}\n```", summary_card
 
 
 def get_dashboard_data():
@@ -1734,7 +1911,9 @@ def run_email_writer(lead_preset, name, company, role, industry, recipient_email
 > **SMTP Gateway Status:** {smtp.get('status', 'Not configured')}
 {send_status}
 """
-        html_body = email_data.get("email_body", f"<p>{email_data.get('plain_text_version', '')}</p>")
+        html_body = _sanitize_email_html_body(
+            email_data.get("email_body", f"<p>{escape(str(email_data.get('plain_text_version', '')))}</p>")
+        )
         status_text = "Outreach draft formulated" + (" · SMTP dispatch complete" if send_now else " · saved to CRM")
         yield email_preview, html_body, status_text, email_data
     except Exception as e:
@@ -1828,9 +2007,11 @@ def run_objection_chat(message, history, mode, lead_name, lead_company):
     }
 
     try:
+        session_key = f"gradio:{(lead_company or 'general').strip().lower()}:{(lead_name or 'rep').strip().lower()}"
         result = agents["objection"].run({
             "message": message,
             "lead_context": lead_context,
+            "session_id": session_key,
             "mode": mode.lower().replace(" ", "_") if mode.lower() != "chat" else "chat"
         })
 
@@ -4165,21 +4346,22 @@ textarea:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
   }
 }
 
-/* Operations UI palette: 60% neutral surfaces, 30% charcoal structure, 10% coral accent. */
+/* Pleasant White & Crisp Small-Black UI palette */
 :root {
-  --ops-neutral: #f4f5f6;
+  --ops-neutral: #f8fafc;
   --ops-panel: #ffffff;
-  --ops-structure: #252a31;
-  --ops-muted: #68717b;
-  --ops-border: #dce0e4;
-  --ops-accent: #b83256;
-  --ops-accent-soft: #fbf0f3;
+  --ops-structure: #111827;
+  --ops-muted: #4b5563;
+  --ops-border: #e5e7eb;
+  --ops-accent: #111827;
+  --ops-accent-soft: #f3f4f6;
 }
 
 html, body, .gradio-container {
   background: var(--ops-neutral) !important;
   color: var(--ops-structure) !important;
   font-family: Inter, "Segoe UI", Arial, sans-serif !important;
+  font-size: 13px !important;
 }
 
 #ops-css {
@@ -4196,55 +4378,67 @@ html, body, .gradio-container {
   box-shadow: none !important;
 }
 
-.gradio-container {
+.gradio-container,
+.gradio-container > .main,
+.gradio-container .contain {
+  width: 100% !important;
   max-width: 1440px !important;
+  min-width: 0 !important;
   margin: 0 auto !important;
-  padding: 0 clamp(16px, 3vw, 44px) 48px !important;
+  box-sizing: border-box !important;
+}
+
+.gradio-container {
+  padding: 12px clamp(16px, 3vw, 44px) 48px !important;
 }
 
 .ops-topbar {
-  height: 64px;
+  height: 58px;
   display: flex;
   align-items: center;
-  gap: 30px;
-  padding: 0 clamp(16px, 3vw, 40px);
+  gap: 24px;
+  padding: 0 20px;
   margin: 0;
-  background: var(--ops-structure);
-  color: var(--ops-panel);
+  background: #ffffff;
+  color: #111827;
+  border: 1px solid var(--ops-border);
+  border-radius: 10px;
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.04);
 }
 
 .ops-brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  min-width: 205px;
-  color: inherit;
+  min-width: 190px;
+  color: #111827;
   text-decoration: none;
 }
 
 .ops-brand-mark {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 30px;
-  border: 1px solid rgba(255,255,255,.28);
+  width: 34px;
+  height: 28px;
+  border: 1px solid #111827;
   border-radius: 6px;
-  color: #fff;
-  font: 800 14px/1 Inter, "Segoe UI", sans-serif;
+  background: #111827;
+  color: #ffffff;
+  font: 800 13px/1 Inter, "Segoe UI", sans-serif;
   letter-spacing: -.06em;
 }
 
 .ops-topbar .ops-brand-name,
 .ops-topbar .ops-context-detail,
 .ops-topbar .ops-context-detail span {
-  color: #ffffff !important;
+  color: #111827 !important;
 }
 
 .ops-brand-name {
   font-size: 10px;
   font-weight: 750;
   line-height: 1.15;
-  letter-spacing: .11em;
+  letter-spacing: .1em;
 }
 
 .ops-topbar-context,
@@ -4255,26 +4449,26 @@ html, body, .gradio-container {
 }
 
 .ops-context-label {
-  color: #d5d9de;
+  color: #6b7280;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: .13em;
+  letter-spacing: .11em;
 }
 
 .ops-context-divider {
-  height: 18px;
+  height: 16px;
   width: 1px;
-  background: #59616a;
+  background: #e5e7eb;
 }
 
 .ops-context-detail {
-  color: #f4f5f6;
+  color: #374151;
   font-size: 12px;
 }
 
 .ops-context-detail span {
   padding: 0 5px;
-  color: var(--ops-accent);
+  color: #111827;
 }
 
 .ops-topbar-nav {
@@ -4282,16 +4476,16 @@ html, body, .gradio-container {
 }
 
 .ops-topbar-nav a {
-  color: #f4f5f6;
+  color: #111827;
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
 }
 
 .ops-topbar-nav a:hover {
-  color: #ffffff;
+  color: #000000;
   text-decoration: underline;
-  text-decoration-color: var(--ops-accent);
+  text-decoration-color: #111827;
   text-underline-offset: 5px;
 }
 
@@ -4300,29 +4494,30 @@ html, body, .gradio-container {
   align-items: center;
   gap: 7px;
   flex-shrink: 0;
-  padding: 7px 10px;
-  border: 1px solid #59616a;
-  border-radius: 6px;
-  color: #f4f5f6 !important;
-  font-size: 10px;
-  font-weight: 650;
+  padding: 6px 10px;
+  border: 1px solid var(--ops-border);
+  border-radius: 999px;
+  background: #f9fafb;
+  color: #111827 !important;
+  font-size: 11px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
 .ops-runtime-state span:last-child {
-  color: #f4f5f6 !important;
+  color: #111827 !important;
 }
 
 .ops-runtime-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #b7bec6;
+  background: #9ca3af;
 }
 
 .ops-runtime-state.is-connected .ops-runtime-dot {
-  background: #f08aa2;
-  box-shadow: 0 0 0 3px rgba(240,138,162,.15);
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
 }
 
 .ops-main {
@@ -4428,8 +4623,63 @@ footer {
   display: none !important;
 }
 
+#main-nav-tabs,
+#main-nav-tabs > .tab-wrapper,
+#main-nav-tabs .tabitem,
+.runner-shell {
+  width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
 #main-nav-tabs > .tab-wrapper > .tab-container[role="tablist"] {
-  display: none !important;
+  display: flex !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 6px !important;
+  margin: 0 0 14px !important;
+  border: 1px solid var(--ops-border) !important;
+  border-radius: 10px !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.04) !important;
+}
+
+#main-nav-tabs > .tab-wrapper > .tab-container[role="tablist"] button[role="tab"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: auto !important;
+  min-height: 34px !important;
+  margin: 0 !important;
+  padding: 8px 14px !important;
+  border: 1px solid transparent !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: #4b5563 !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+}
+
+#main-nav-tabs > .tab-wrapper > .tab-container[role="tablist"] button[role="tab"] > span {
+  display: inline-flex !important;
+  align-items: center !important;
+  line-height: 1.2 !important;
+}
+
+#main-nav-tabs > .tab-wrapper > .tab-container[role="tablist"] button[role="tab"]:hover {
+  background: #f3f4f6 !important;
+  color: #111827 !important;
+}
+
+#main-nav-tabs > .tab-wrapper > .tab-container[role="tablist"] button[role="tab"][aria-selected="true"] {
+  border-color: #111827 !important;
+  background: #111827 !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.14) !important;
 }
 
 #main-nav-tabs > .tab-wrapper > .overflow-menu {
@@ -4471,7 +4721,8 @@ footer {
 }
 
 #main-nav-tabs .tabs > .tab-wrapper > .tab-container[role="tablist"] button[role="tab"][aria-selected="true"] {
-  border-color: var(--ops-border) !important;
+  border: 1px solid var(--ops-border) !important;
+  border-bottom: 2px solid var(--ops-accent) !important;
   background: var(--ops-panel) !important;
   color: var(--ops-structure) !important;
   box-shadow: 0 1px 2px rgba(37,42,49,.06) !important;
@@ -4491,10 +4742,10 @@ footer {
   min-width: 235px !important;
   gap: 8px !important;
   padding: 14px !important;
-  border: 0 !important;
+  border: 1px solid var(--ops-border) !important;
   border-radius: 10px !important;
-  background: var(--ops-structure) !important;
-  box-shadow: 0 8px 24px rgba(37,42,49,.12) !important;
+  background: #ffffff !important;
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.04) !important;
 }
 
 #workflow-index > .block {
@@ -4513,13 +4764,23 @@ footer {
   padding: 4px 5px 8px;
 }
 
-.workflow-index-heading span,
-.workflow-index-heading p {
-  color: #d3d8dd !important;
+.workflow-index-heading span {
+  color: #111827 !important;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .12em;
 }
 
 .workflow-index-heading strong {
-  color: #f08aa2 !important;
+  color: #111827 !important;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workflow-index-heading p {
+  margin: 5px 0 0 !important;
+  color: #4b5563 !important;
+  font-size: 11px !important;
 }
 
 .workflow-index-heading > div {
@@ -4528,40 +4789,21 @@ footer {
   justify-content: space-between;
 }
 
-.workflow-index-heading span {
-  color: var(--ops-muted);
-  font-size: 10px;
-  font-weight: 750;
-  letter-spacing: .12em;
-}
-
-.workflow-index-heading strong {
-  color: var(--ops-accent);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.workflow-index-heading p {
-  margin: 5px 0 0 !important;
-  color: var(--ops-muted) !important;
-  font-size: 11px !important;
-}
-
 .workflow-list-item {
   min-width: 0 !important;
   min-height: 0 !important;
   gap: 0 !important;
   padding: 0 !important;
   overflow: hidden !important;
-  border: 1px solid #515963 !important;
+  border: 1px solid var(--ops-border) !important;
   border-radius: 8px !important;
-  background: transparent !important;
+  background: #ffffff !important;
   box-shadow: none !important;
 }
 
 .workflow-list-item:has(.workflow-card-view.is-selected) {
-  border-color: #e26b88 !important;
-  box-shadow: inset 3px 0 var(--ops-accent) !important;
+  border-color: #111827 !important;
+  box-shadow: inset 3px 0 #111827 !important;
 }
 
 #main-workspace-window .workflow-list-item .block {
@@ -4584,12 +4826,12 @@ footer {
 
 .workflow-card-view {
   min-height: 0;
-  padding: 6px 10px 4px 12px;
+  padding: 8px 10px 6px 12px;
   background: transparent !important;
 }
 
 .workflow-card-view.is-selected {
-  background: #353a42 !important;
+  background: #f9fafb !important;
 }
 
 .workflow-card-topline {
@@ -4600,31 +4842,31 @@ footer {
 }
 
 .workflow-card-id {
-  color: #f08aa2;
+  color: #111827;
   font-size: 9px;
   font-weight: 800;
   letter-spacing: .1em;
 }
 
 .workflow-card-nodes {
-  color: #c1c7ce;
+  color: #6b7280;
   font-size: 9px;
   font-weight: 600;
 }
 
 .workflow-card-view h3 {
   margin: 3px 0 1px !important;
-  color: #ffffff !important;
+  color: #111827 !important;
   font-size: 12px !important;
   font-weight: 680 !important;
   letter-spacing: -.01em !important;
-  line-height: 1.2 !important;
+  line-height: 1.25 !important;
 }
 
 .workflow-card-trigger {
   overflow: hidden;
-  color: #c1c7ce;
-  font-size: 9px;
+  color: #4b5563;
+  font-size: 10px;
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4632,15 +4874,15 @@ footer {
 
 .workflow-card-button {
   margin: 0 !important;
-  height: 25px !important;
-  min-height: 25px !important;
+  height: 26px !important;
+  min-height: 26px !important;
   padding: 2px 12px !important;
   border: 0 !important;
-  border-top: 1px solid #515963 !important;
+  border-top: 1px solid var(--ops-border) !important;
   border-radius: 0 !important;
-  background: #2e333a !important;
-  color: #e0e4e8 !important;
-  font-size: 9px !important;
+  background: #f9fafb !important;
+  color: #111827 !important;
+  font-size: 10px !important;
   font-weight: 650 !important;
   text-align: left !important;
   transition: background .16s ease, color .16s ease !important;
@@ -4648,9 +4890,9 @@ footer {
 
 .workflow-card-button:hover,
 .workflow-card-button:focus-visible {
-  outline: 2px solid var(--ops-accent) !important;
+  outline: 2px solid #111827 !important;
   outline-offset: -2px !important;
-  background: #3b3035 !important;
+  background: #111827 !important;
   color: #ffffff !important;
 }
 
@@ -4757,12 +4999,20 @@ footer {
   box-shadow: 0 1px 2px rgba(37,42,49,.035) !important;
 }
 
-#n8n-connection-summary {
+#main-workspace-window #n8n-connection-summary,
+#main-workspace-window #n8n-webhook-panel,
+#main-workspace-window .runner-form-card .wrap {
   padding: 0 !important;
   border: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
+}
+
+#main-workspace-window .runner-form-card .wrap > .wrap-inner {
+  border: 1px solid var(--ops-border) !important;
+  border-radius: 6px !important;
+  background: #ffffff !important;
 }
 
 .connection-summary {
@@ -4817,7 +5067,7 @@ footer {
 }
 
 .connection-state.is-online .connection-state-dot {
-  background: var(--ops-accent);
+  background: #10b981;
 }
 
 .connection-summary > a {
@@ -5053,14 +5303,44 @@ footer {
   font-weight: 700;
 }
 
-.runner-fields {
+.runner-fields,
+.runner-fields-2 {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: stretch !important;
+  width: 100% !important;
   gap: 12px !important;
 }
 
-.runner-form-card label {
+.runner-fields > .form,
+.runner-fields-2 > .form {
+  display: grid !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  gap: 12px !important;
+  align-items: start !important;
+}
+
+.runner-fields > .form {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+
+.runner-fields-2 > .form {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+.runner-fields > :not(.form),
+.runner-fields-2 > :not(.form) {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+}
+
+.runner-form-card label,
+.runner-form-card span[data-testid="block-info"] {
   color: var(--ops-structure) !important;
   font-size: 11px !important;
   font-weight: 650 !important;
+  white-space: nowrap !important;
 }
 
 .runner-form-card input,
@@ -5093,16 +5373,22 @@ footer {
   font-weight: 700 !important;
 }
 
-.runner-local-button {
-  background: var(--ops-accent) !important;
-  border-color: var(--ops-accent) !important;
+.runner-verify-button {
+  background: #111827 !important;
+  border-color: #111827 !important;
   color: #ffffff !important;
+}
+
+.runner-local-button {
+  background: #f3f4f6 !important;
+  border-color: #d1d5db !important;
+  color: #111827 !important;
 }
 
 .runner-live-button {
   background: #ffffff !important;
-  border-color: var(--ops-border) !important;
-  color: var(--ops-structure) !important;
+  border-color: #111827 !important;
+  color: #111827 !important;
 }
 
 .runner-results-heading {
@@ -5189,12 +5475,21 @@ footer {
   background: var(--ops-neutral) !important;
 }
 
+#main-workspace-window .runner-results #runner-execution-trace {
+  border: 1px solid var(--ops-border) !important;
+  border-radius: 7px !important;
+  background: var(--ops-panel) !important;
+  padding: 14px 16px !important;
+  box-sizing: border-box !important;
+}
+
 #runner-execution-trace .prose {
   max-height: 460px;
   overflow: auto;
-  border: 1px solid var(--ops-border);
-  border-radius: 7px;
-  background: var(--ops-panel);
+  padding: 2px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
 }
 
 #runner-execution-trace .prose table {
@@ -5208,6 +5503,7 @@ footer {
   background: var(--ops-neutral) !important;
   color: var(--ops-structure) !important;
   font-size: 9px !important;
+  white-space: nowrap !important;
 }
 
 #runner-execution-trace .prose td {
@@ -5215,6 +5511,12 @@ footer {
   background: var(--ops-panel) !important;
   color: var(--ops-structure) !important;
   font-size: 10px !important;
+}
+
+#runner-execution-trace .prose td:first-child,
+#runner-execution-trace .prose td:nth-child(4),
+#runner-execution-trace .prose td:nth-child(5) {
+  white-space: nowrap !important;
 }
 
 #runner-execution-trace .prose blockquote {
@@ -5290,8 +5592,8 @@ textarea:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
   #workflow-workspace {
     width: 100% !important;
   }
-  .runner-fields {
-    display: grid !important;
+  .runner-fields > .form,
+  .runner-fields-2 > .form {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }
@@ -5390,7 +5692,8 @@ textarea:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
   .runner-results {
     padding: 13px !important;
   }
-  .runner-fields {
+  .runner-fields > .form,
+  .runner-fields-2 > .form {
     grid-template-columns: minmax(0, 1fr) !important;
   }
   .runner-actions {
@@ -6756,7 +7059,7 @@ def build_gradio_app():
                                           <span>01 / INPUT</span>
                                         </div>
                                         """)
-                                        with gr.Row(elem_classes=["runner-fields"]):
+                                        with gr.Row(elem_classes=["runner-fields-2"]):
                                             sim_wf_choice = gr.Dropdown(
                                                 choices=[
                                                     ("WF-01 · Lead Capture & Intake", "WF-01"),
@@ -6775,27 +7078,35 @@ def build_gradio_app():
                                                 value="— Enter manually —",
                                             )
                                         with gr.Row(elem_classes=["runner-fields"]):
-                                            sim_name = gr.Textbox(label="Contact name", placeholder="Priya Sharma")
-                                            sim_company = gr.Textbox(label="Company", placeholder="TechVision Solutions")
-                                            sim_role = gr.Textbox(label="Role / title", placeholder="VP of Sales")
+                                            sim_name = gr.Textbox(label="Contact name", placeholder="Paul Copplestone")
+                                            sim_company = gr.Textbox(label="Company", placeholder="Supabase")
+                                            sim_role = gr.Textbox(label="Role / title", placeholder="CEO & Co-Founder")
                                         with gr.Row(elem_classes=["runner-fields"]):
-                                            sim_email = gr.Textbox(label="Email address", placeholder="priya.sharma@techvision.io")
-                                            sim_industry = gr.Textbox(label="Industry", placeholder="B2B SaaS")
-                                            sim_budget = gr.Textbox(label="Budget", placeholder="$2,000-5,000/month")
-                                        sim_notes = gr.Textbox(
-                                            label="Additional payload context",
-                                            placeholder="Add relevant lead or workflow context.",
-                                            lines=2,
-                                        )
+                                            sim_email = gr.Textbox(label="Email address", placeholder="paul@supabase.com")
+                                            sim_website = gr.Textbox(label="Website", placeholder="https://supabase.com")
+                                            sim_industry = gr.Textbox(label="Industry", placeholder="Developer Tools / SaaS")
+                                        with gr.Row(elem_classes=["runner-fields-2"]):
+                                            sim_budget = gr.Textbox(label="Budget", placeholder="$25,000-50,000/year")
+                                            sim_notes = gr.Textbox(
+                                                label="Additional payload context",
+                                                placeholder="Add relevant lead or workflow context.",
+                                                lines=1,
+                                            )
                                         gr.HTML("""
                                         <div class="runner-live-note">
-                                          Live execution sends this payload to n8n. Connected workflow nodes may update external systems.
+                                          <strong>Verify &amp; Run Real Lead</strong> checks DNS/MX + live website + Wikipedia/News + live AI scoring + saves verified leads to SQLite CRM. <strong>Execute in n8n</strong> triggers your live n8n webhook.
                                         </div>
                                         """)
                                         with gr.Row(elem_classes=["runner-actions"]):
+                                            real_btn = gr.Button(
+                                                "Verify & Run Real Lead",
+                                                variant="primary",
+                                                size="lg",
+                                                elem_classes=["runner-verify-button"],
+                                            )
                                             sim_btn = gr.Button(
                                                 "Run local test",
-                                                variant="primary",
+                                                variant="secondary",
                                                 size="lg",
                                                 elem_classes=["runner-local-button"],
                                             )
@@ -6814,7 +7125,7 @@ def build_gradio_app():
                                         </div>
                                         """)
                                         sim_summary = gr.HTML(
-                                            value='<div class="runner-empty-state">Ready. Run a local test or send the payload to n8n.</div>',
+                                            value='<div class="runner-empty-state">Ready. Verify a real lead, run a local test, or execute in n8n.</div>',
                                             label="Run status",
                                             elem_id="runner-run-summary",
                                         )
@@ -6828,12 +7139,17 @@ def build_gradio_app():
 
                                 sim_preset.change(
                                     lambda x: [get_lead_by_label(x).get(k, "") for k in
-                                               ["full_name", "company", "role", "email", "industry", "budget", "notes"]]
-                                    if x != "— Enter manually —" else ["", "", "", "", "", "", ""],
+                                               ["full_name", "company", "role", "email", "website", "industry", "budget", "notes"]]
+                                    if x != "— Enter manually —" else ["", "", "", "", "", "", "", ""],
                                     inputs=sim_preset,
-                                    outputs=[sim_name, sim_company, sim_role, sim_email, sim_industry, sim_budget, sim_notes]
+                                    outputs=[sim_name, sim_company, sim_role, sim_email, sim_website, sim_industry, sim_budget, sim_notes]
                                 )
 
+                                real_btn.click(
+                                    verify_and_run_real_lead,
+                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_website, sim_notes],
+                                    outputs=[sim_log, sim_json, sim_summary]
+                                )
                                 sim_btn.click(
                                     simulate_n8n_workflow,
                                     inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes],
@@ -6847,8 +7163,24 @@ def build_gradio_app():
 
                             # ────────────────────────────────────────────────────
                             with gr.TabItem("Connections"):
-                                n8n_status = get_n8n_live_health()
-                                n8n_connected = n8n_status.startswith("ONLINE")
+                                def _render_connection_summary_html():
+                                    status = get_n8n_live_health()
+                                    connected = status.startswith("ONLINE")
+                                    return f"""
+                                    <section class="connection-summary">
+                                      <div>
+                                        <div class="connection-eyebrow">n8n instance</div>
+                                        <h2>Webhook connections</h2>
+                                        <p>Endpoint paths below are read from the checked-in workflow definitions.</p>
+                                      </div>
+                                      <div class="connection-state {'is-online' if connected else 'is-offline'}">
+                                        <span class="connection-state-dot"></span>
+                                        {'Connected' if connected else 'Not detected'}
+                                      </div>
+                                      <a href="http://localhost:5678" target="_blank" rel="noreferrer">Open n8n</a>
+                                    </section>
+                                    """
+
                                 webhook_rows = []
                                 for workflow in N8N_WORKFLOWS:
                                     trigger = workflow["trigger"]
@@ -6870,20 +7202,12 @@ def build_gradio_app():
                                               </div>
                                             </div>"""
                                         )
-                                gr.HTML(f"""
-                                <section class="connection-summary">
-                                  <div>
-                                    <div class="connection-eyebrow">n8n instance</div>
-                                    <h2>Webhook connections</h2>
-                                    <p>Endpoint paths below are read from the checked-in workflow definitions.</p>
-                                  </div>
-                                  <div class="connection-state {'is-online' if n8n_connected else 'is-offline'}">
-                                    <span class="connection-state-dot"></span>
-                                    {'Connected' if n8n_connected else 'Not detected'}
-                                  </div>
-                                  <a href="http://localhost:5678" target="_blank" rel="noreferrer">Open n8n</a>
-                                </section>
-                                """, elem_id="n8n-connection-summary")
+                                conn_summary_html = gr.HTML(
+                                    value=_render_connection_summary_html(),
+                                    elem_id="n8n-connection-summary",
+                                )
+                                refresh_conn_btn = gr.Button("Refresh n8n connection", variant="secondary", size="sm")
+                                refresh_conn_btn.click(fn=_render_connection_summary_html, outputs=[conn_summary_html])
                                 if webhook_rows:
                                     gr.HTML(f"""
                                     <section class="webhook-panel">
@@ -6895,11 +7219,11 @@ def build_gradio_app():
                                         {''.join(webhook_rows)}
                                       </div>
                                     </section>
-                                    """)
+                                    """, elem_id="n8n-webhook-panel")
                                 gr.Markdown(
                                     "Scheduled workflows run from their n8n schedule trigger. "
-                                    "Live webhook calls require an n8n instance; use **Run workflow** "
-                                    "to test a local simulation without external side effects."
+                                    "Live webhook calls require an n8n instance; use **Verify & Run Real Lead** "
+                                    "for live DNS/MX + web research + AI scoring, or **Run local test** without external side effects."
                                 )
 
 
