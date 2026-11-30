@@ -101,6 +101,8 @@ def migrate() -> int:
         print(f"[hitl_approvals] local={len(approvals)}, newly_inserted={migrated_hitl}")
 
         # 3. Append-only child tables (skip if target already populated)
+        pg_cur.execute("SELECT lead_id FROM leads")
+        valid_lead_ids = {r[0] for r in pg_cur.fetchall()}
         child_specs = [
             ("research_results", ["lead_id", "intelligence", "researched_at"]),
             ("qualification_results", ["lead_id", "bant_scores", "qualification", "qualified_at"]),
@@ -113,14 +115,14 @@ def migrate() -> int:
         for table, cols in child_specs:
             pg_cur.execute(f"SELECT COUNT(*) FROM {table}")
             existing_cnt = pg_cur.fetchone()[0]
-            rows = sqlite_conn.execute(f"SELECT {', '.join(cols)} FROM {table}").fetchall()
+            rows = [tuple(r) for r in sqlite_conn.execute(f"SELECT {', '.join(cols)} FROM {table}").fetchall() if r[0] in valid_lead_ids]
             if existing_cnt > 0 or not rows:
                 print(f"[{table}] skipped (existing_pg={existing_cnt}, local={len(rows)})")
                 continue
             placeholders = ", ".join(["%s"] * len(cols))
             sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})"
             for r in rows:
-                pg_cur.execute(sql, tuple(r))
+                pg_cur.execute(sql, r)
             pg_conn.commit()
             print(f"[{table}] migrated {len(rows)} rows")
 

@@ -521,19 +521,39 @@ _FREE_WEBMAIL_DOMAINS = {
 
 
 def verify_email_abstract_api(email: str) -> Dict[str, Any]:
-    """Verify email deliverability & disposable score via Abstract API when ABSTRACT_API_KEY is configured."""
+    """Verify email deliverability & disposable score via Abstract API (Email Intelligence v1 or legacy Email Validation)."""
     api_key = (os.getenv("ABSTRACT_EMAIL_API_KEY") or os.getenv("ABSTRACT_API_KEY") or "").strip()
     if not api_key:
         return {"configured": False, "deliverability": "NOT_CONFIGURED"}
     try:
-        resp = requests.get(
+        resp = None
+        for endpoint in (
+            "https://emailreputation.abstractapi.com/v1/",
             "https://emailvalidation.abstractapi.com/v1/",
-            params={"api_key": api_key, "email": email},
-            timeout=5,
-        )
-        if resp.status_code != 200:
-            return {"configured": True, "deliverability": "API_ERROR", "status_code": resp.status_code}
+        ):
+            resp = requests.get(endpoint, params={"api_key": api_key, "email": email}, timeout=5)
+            if resp.status_code == 200 or resp.status_code not in (401, 403, 404):
+                break
+        if resp is None or resp.status_code != 200:
+            return {
+                "configured": True,
+                "deliverability": "API_ERROR",
+                "status_code": resp.status_code if resp is not None else 0,
+            }
         data = resp.json()
+        # New Email Intelligence v1 schema vs legacy Email Validation v1 schema
+        if "email_deliverability" in data:
+            deliv = data.get("email_deliverability") or {}
+            qual = data.get("email_quality") or {}
+            return {
+                "configured": True,
+                "deliverability": str(deliv.get("status") or "UNKNOWN").upper(),
+                "is_valid_format": bool(deliv.get("is_format_valid", True)),
+                "is_disposable_email": bool(qual.get("is_disposable", False)),
+                "is_mx_found": bool(deliv.get("is_mx_valid", False)),
+                "is_smtp_valid": bool(deliv.get("is_smtp_valid", False)),
+                "quality_score": qual.get("score"),
+            }
         return {
             "configured": True,
             "deliverability": str(data.get("deliverability") or "UNKNOWN").upper(),
@@ -614,17 +634,36 @@ def verify_phone_number(phone: str = "") -> Dict[str, Any]:
             "warning": f"Phone '{raw}' failed international number structure validation.",
         }
 
-    # Optional Abstract Phone Validation API check
+    # Optional Abstract Phone API check (Phone Intelligence v1 or legacy Phone Validation)
     api_key = (os.getenv("ABSTRACT_PHONE_API_KEY") or os.getenv("ABSTRACT_API_KEY") or "").strip()
     if api_key:
         try:
-            resp = requests.get(
+            resp = None
+            for endpoint in (
+                "https://phoneintelligence.abstractapi.com/v1/",
                 "https://phonevalidation.abstractapi.com/v1/",
-                params={"api_key": api_key, "phone": parsed_e164},
-                timeout=5,
-            )
-            if resp.status_code == 200:
+            ):
+                resp = requests.get(endpoint, params={"api_key": api_key, "phone": parsed_e164}, timeout=5)
+                if resp.status_code == 200 or resp.status_code not in (401, 403, 404):
+                    break
+            if resp is not None and resp.status_code == 200:
                 pdata = resp.json()
+                if "phone_validation" in pdata or "phone_carrier" in pdata:
+                    pval = pdata.get("phone_validation") or {}
+                    pfmt = pdata.get("phone_format") or {}
+                    ploc = pdata.get("phone_location") or {}
+                    pcarr = pdata.get("phone_carrier") or {}
+                    is_valid_api = bool(pval.get("is_valid", structural_ok))
+                    return {
+                        "provided": True,
+                        "valid": is_valid_api,
+                        "e164": pfmt.get("international") or parsed_e164,
+                        "country": ploc.get("country_name") or parsed_country,
+                        "carrier": pcarr.get("name") or pn_carr or "",
+                        "line_type": pcarr.get("line_type") or "",
+                        "method": "abstract_phone_api",
+                        "warning": "" if is_valid_api else f"Abstract Phone API rejected '{raw}' as invalid/disconnected.",
+                    }
                 is_valid_api = bool(pdata.get("valid", False))
                 country_info = pdata.get("country") or {}
                 country_name = country_info.get("name") if isinstance(country_info, dict) else str(country_info)
