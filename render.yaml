@@ -10,8 +10,8 @@ services:
     env: docker
     dockerfilePath: Dockerfile
     dockerContext: .
-    region: oregon
-    plan: starter
+    region: singapore
+    plan: free
     branch: main
     healthCheckPath: /health
     autoDeploy: true
@@ -23,8 +23,10 @@ services:
       - key: WEB_CONCURRENCY
         value: "1"
       - key: AI_PROVIDER
-        value: gemini
+        value: groq
       - key: AI_HIGH_LOAD_FALLBACK
+        value: "true"
+      - key: AUTO_SEND_OUTREACH
         value: "true"
       - key: API_AUTH_TOKEN
         generateValue: true
@@ -34,7 +36,15 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
-      # Optional SMTP Relay Configuration (set in Render Dashboard)
+      - key: DATABASE_URL
+        sync: false
+      - key: ABSTRACT_EMAIL_API_KEY
+        sync: false
+      - key: ABSTRACT_PHONE_API_KEY
+        sync: false
+      - key: ABSTRACT_IP_API_KEY
+        sync: false
+      # Live Gmail TLS SMTP Configuration (set in Render Dashboard)
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT
@@ -44,4 +54,6 @@ services:
       - key: SMTP_PASSWORD
         sync: false
       - key: SMTP_FROM_NAME
-        value: SalesAI SDR | SalesFlow CRM
+        value: Vinay Bhardwaj | SalesFlow AI
+      - key: ADMIN_EMAIL
+        sync: false
