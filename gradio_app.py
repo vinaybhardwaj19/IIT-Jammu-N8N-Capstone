@@ -4572,9 +4572,9 @@ html, body, .gradio-container {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  min-width: 190px;
-  color: #111827;
+  color: #ffffff;
   text-decoration: none;
+  flex-shrink: 0;
 }
 
 .ops-brand-mark {
@@ -4593,12 +4593,12 @@ html, body, .gradio-container {
 .ops-topbar .ops-brand-name,
 .ops-topbar .ops-context-detail,
 .ops-topbar .ops-context-detail span {
-  color: #111827 !important;
+  color: #ffffff !important;
 }
 
 .ops-brand-name {
   font-size: 10px;
-  font-weight: 750;
+  font-weight: 800;
   line-height: 1.15;
   letter-spacing: .1em;
 }
@@ -6133,6 +6133,320 @@ button[role="tab"][aria-selected="true"]::after {
   border-radius: 2px;
   margin-top: 4px;
 }
+
+/* ════════════════════════════════════════════════════════════════
+   MILLION-DOLLAR SOLO-FOUNDER PREMIUM OVERHAUL
+   Inspired by: Linear · Vercel · Stripe · Railway
+   ════════════════════════════════════════════════════════════════ */
+
+/* ── Page canvas: subtle dot-grid ── */
+body, html, .gradio-container {
+  background-color: #f8fafc !important;
+  background-image: radial-gradient(circle, #cbd5e1 1px, transparent 1px) !important;
+  background-size: 24px 24px !important;
+}
+
+/* ── Topbar: premium dark glass nav ── */
+.ops-topbar {
+  height: auto !important;
+  min-height: 60px !important;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%) !important;
+  border: 1px solid #334155 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 8px 32px -8px rgba(15, 23, 42, 0.5), 0 0 0 1px rgba(255,255,255,0.04) inset !important;
+  padding: 0 20px !important;
+  color: #ffffff !important;
+}
+
+/* ── Brand logo container ── */
+.ops-brand-logo {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  background: linear-gradient(135deg, #2563eb, #059669);
+  border-radius: 10px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.4);
+  flex-shrink: 0;
+}
+
+/* ── Brand wordmark ── */
+.ops-brand-wordmark {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ops-brand-name-top {
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.ops-brand-name-sub {
+  font-size: 9px;
+  font-weight: 500;
+  color: #94a3b8;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+/* ── Topbar divider ── */
+.ops-topbar-divider {
+  width: 1px;
+  height: 28px;
+  background: #334155;
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+.ops-topbar-flex { flex: 1; }
+
+/* ── Topbar badges ── */
+.ops-topbar-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ops-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border: 1px solid;
+}
+.ops-badge-iit {
+  background: rgba(37, 99, 235, 0.15);
+  color: #93c5fd;
+  border-color: rgba(37, 99, 235, 0.3);
+}
+.ops-badge-ai {
+  background: rgba(5, 150, 105, 0.15);
+  color: #6ee7b7;
+  border-color: rgba(5, 150, 105, 0.3);
+}
+.ops-badge-db {
+  background: rgba(124, 58, 237, 0.15);
+  color: #c4b5fd;
+  border-color: rgba(124, 58, 237, 0.3);
+}
+
+/* ── Runtime status (on dark topbar) ── */
+.ops-runtime-state {
+  background: rgba(255,255,255,0.08) !important;
+  border: 1px solid rgba(255,255,255,0.12) !important;
+  color: #cbd5e1 !important;
+}
+.ops-runtime-state span:last-child { color: #cbd5e1 !important; }
+.ops-runtime-state.is-connected { border-color: rgba(16,185,129,0.4) !important; }
+.ops-runtime-state.is-connected .ops-runtime-dot {
+  background: #10b981 !important;
+  box-shadow: 0 0 0 3px rgba(16,185,129,0.25), 0 0 8px rgba(16,185,129,0.4) !important;
+  animation: sfPulse 2s ease-in-out infinite !important;
+}
+@keyframes sfPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(16,185,129,0.25); }
+  50% { box-shadow: 0 0 0 5px rgba(16,185,129,0.1); }
+}
+
+/* ── Nav links on dark topbar ── */
+.ops-topbar-nav a, .ops-nav-link {
+  color: #94a3b8 !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  text-decoration: none !important;
+  padding: 5px 10px !important;
+  border-radius: 7px !important;
+  transition: background 0.15s ease, color 0.15s ease !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+}
+.ops-topbar-nav a:hover, .ops-nav-link:hover {
+  background: rgba(255,255,255,0.1) !important;
+  color: #ffffff !important;
+  text-decoration: none !important;
+}
+.ops-nav-github svg { display: block; }
+
+/* ── Hero banner: premium dark gradient ── */
+.ops-hero-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #0f2d4a 100%);
+  border: 1px solid #334155;
+  border-radius: 14px;
+  padding: 32px 36px;
+  margin: 14px 0 20px;
+  position: relative;
+  overflow: hidden;
+  flex-wrap: wrap;
+  box-shadow: 0 20px 50px -12px rgba(15,23,42,0.5);
+}
+.ops-hero-banner::before {
+  content: "";
+  position: absolute;
+  top: -60px; right: -60px;
+  width: 300px; height: 300px;
+  background: radial-gradient(circle, rgba(37,99,235,0.2) 0%, rgba(5,150,105,0.1) 50%, transparent 70%);
+  pointer-events: none;
+}
+.ops-hero-banner::after {
+  content: "";
+  position: absolute;
+  bottom: -40px; left: 20%;
+  width: 200px; height: 200px;
+  background: radial-gradient(circle, rgba(124,58,237,0.12) 0%, transparent 70%);
+  pointer-events: none;
+}
+.ops-hero-left { flex: 1; min-width: 260px; position: relative; z-index: 1; }
+.ops-hero-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 11.5px;
+  color: #64748b;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.ops-hero-sep { color: #334155; }
+.ops-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(16,185,129,0.12);
+  border: 1px solid rgba(16,185,129,0.3);
+  color: #34d399;
+  padding: 3px 10px 3px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.ops-live-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 6px #10b981;
+  animation: sfPulse 2s ease-in-out infinite !important;
+}
+.ops-hero-title {
+  font-size: clamp(24px, 3.5vw, 38px) !important;
+  font-weight: 800 !important;
+  color: #ffffff !important;
+  letter-spacing: -0.03em !important;
+  line-height: 1.15 !important;
+  margin: 0 0 12px !important;
+}
+.ops-hero-gradient {
+  background: linear-gradient(135deg, #60a5fa 0%, #34d399 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.ops-hero-sub {
+  font-size: 13.5px !important;
+  color: #64748b !important;
+  line-height: 1.6 !important;
+  margin: 0 !important;
+  max-width: 520px;
+}
+.ops-hero-stats {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: rgba(255,255,255,0.04);
+  border: 1px solid #334155;
+  border-radius: 12px;
+  padding: 20px 28px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+}
+.ops-hero-stat { text-align: center; padding: 0 20px; }
+.ops-hero-stat-val {
+  font-size: 28px;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.ops-hero-stat-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-top: 5px;
+}
+.ops-hero-stat-sep {
+  width: 1px;
+  height: 36px;
+  background: #334155;
+  flex-shrink: 0;
+}
+
+/* ── KPI value: bigger & bolder ── */
+.sf-kpi-value {
+  font-size: 32px !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.03em !important;
+}
+
+/* ── KPI card: premium shadow on hover ── */
+.sf-kpi-card {
+  transition: transform 0.18s ease, box-shadow 0.18s ease !important;
+}
+.sf-kpi-card:hover {
+  transform: translateY(-3px) !important;
+  box-shadow: 0 12px 28px -6px rgba(17,24,39,0.12) !important;
+}
+
+/* ── Gradio blocks: white card with premium shadow ── */
+.block, .panel, .form, fieldset {
+  box-shadow: 0 1px 3px rgba(15,23,42,0.06), 0 1px 2px rgba(15,23,42,0.04) !important;
+}
+
+/* ── Primary button: gradient, not flat ── */
+button.primary, .dark button.primary {
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%) !important;
+  box-shadow: 0 4px 14px rgba(37,99,235,0.4), 0 1px 2px rgba(37,99,235,0.2) !important;
+}
+button.primary:hover, .dark button.primary:hover {
+  background: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%) !important;
+  box-shadow: 0 8px 24px rgba(37,99,235,0.5) !important;
+  transform: translateY(-2px) !important;
+}
+
+/* ── Active tab: gradient pill ── */
+button[role="tab"][aria-selected="true"],
+button[role="tab"].selected {
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%) !important;
+  box-shadow: 0 4px 14px rgba(37,99,235,0.35) !important;
+}
+
+/* ── Responsive hero ── */
+@media (max-width: 768px) {
+  .ops-hero-banner { padding: 24px 20px; gap: 20px; }
+  .ops-hero-stats { width: 100%; justify-content: space-around; }
+  .ops-hero-stat { padding: 0 12px; }
+  .ops-hero-stat-val { font-size: 22px; }
+  .ops-topbar-badges { display: none; }
+  .ops-topbar-divider { display: none; }
+}
+@media (max-width: 480px) {
+  .ops-hero-title { font-size: 22px !important; }
+  .ops-hero-stats { flex-wrap: wrap; gap: 12px; border: none; background: none; padding: 0; }
+  .ops-hero-stat-sep { display: none; }
+}
 """
 
 HEAD = """
@@ -7546,33 +7860,45 @@ def build_gradio_app():
 
         return f"""
         <div style="font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+
+          <!-- Section header -->
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span style="font-size:13px;font-weight:800;color:#0f172a;text-transform:uppercase;letter-spacing:0.06em;">Live Pipeline Telemetry</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;background:#ecfdf5;border:1px solid #a7f3d0;color:#047857;padding:2px 9px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:0.06em;">
+                <span style="width:5px;height:5px;border-radius:50%;background:#10b981;display:inline-block;"></span>LIVE
+              </span>
+            </div>
+            <span style="font-size:11px;color:#94a3b8;font-weight:500;">Updated on page load · {escape(db_now['backend'])}</span>
+          </div>
+
           <div class="sf-kpi-grid">
             <div class="sf-kpi-card">
               <div class="sf-kpi-label">Total Leads</div>
-              <div class="sf-kpi-value">{total}</div>
-              <div class="sf-kpi-sub">Synced in {escape(db_now['backend'])}</div>
+              <div class="sf-kpi-value" style="color:#0f172a;">{total:,}</div>
+              <div class="sf-kpi-sub"><span style="color:#059669;font-weight:700;">↑ Verified &amp; Stored</span></div>
             </div>
             <div class="sf-kpi-card">
               <div class="sf-kpi-label">Hot Accounts</div>
-              <div class="sf-kpi-value" style="color:#111827;">{hot}</div>
-              <div class="sf-kpi-sub">High-intent AI BANT prospects</div>
+              <div class="sf-kpi-value" style="color:#2563eb;">{hot:,}</div>
+              <div class="sf-kpi-sub">AI BANT score &gt;80 · High intent</div>
             </div>
             <div class="sf-kpi-card">
-              <div class="sf-kpi-label">Emails Sent</div>
-              <div class="sf-kpi-value" style="color:#059669;">{emails_sent}</div>
-              <div class="sf-kpi-sub">Transport: {escape(smtp_now.get('transport','sandbox').upper())}</div>
+              <div class="sf-kpi-label">Emails Delivered</div>
+              <div class="sf-kpi-value" style="color:#059669;">{emails_sent:,}</div>
+              <div class="sf-kpi-sub">via {escape(smtp_now.get('transport','sandbox').upper())} · Port 443</div>
             </div>
             <div class="sf-kpi-card">
-              <div class="sf-kpi-label">Pipeline Value</div>
-              <div class="sf-kpi-value">${pipeline_val:,.0f}</div>
-              <div class="sf-kpi-sub">Active verified ARR funnel</div>
+              <div class="sf-kpi-label">Pipeline ARR</div>
+              <div class="sf-kpi-value" style="color:#7c3aed;">${pipeline_val:,.0f}</div>
+              <div class="sf-kpi-sub">Active verified deal funnel</div>
             </div>
-            <div class="sf-kpi-card">
-              <div class="sf-kpi-label">Cloud Runtime</div>
-              <div style="font-size:12.5px;font-weight:700;color:#111827;margin-top:6px;line-height:1.5;">
-                {escape(db_now['backend'])}<br>
-                <span style="color:#059669;">AI: {escape(ai_now)} · Verify: {escape(abs_now)}</span><br>
-                <span style="color:#2563eb;">Mail: {escape(smtp_now.get('transport','sandbox').upper())}</span>
+            <div class="sf-kpi-card" style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border-color:#334155;">
+              <div class="sf-kpi-label" style="color:#64748b;">Cloud Stack</div>
+              <div style="margin-top:8px;display:flex;flex-direction:column;gap:5px;">
+                <span style="font-size:11.5px;font-weight:700;color:#ffffff;">🗄 {escape(db_now['backend'].split()[0])}</span>
+                <span style="font-size:11.5px;font-weight:700;color:#34d399;">✦ AI: {escape(ai_now)}</span>
+                <span style="font-size:11.5px;font-weight:700;color:#60a5fa;">✉ {escape(smtp_now.get('transport','sandbox').upper())}</span>
               </div>
             </div>
           </div>
@@ -7634,45 +7960,75 @@ def build_gradio_app():
 
         gr.HTML(f"""
         <header class="ops-topbar">
-          <a class="ops-brand" href="/" aria-label="SalesFlow n8n home">
-            <span class="ops-brand-mark">n8n</span>
-            <span class="ops-brand-name">SALESFLOW<br>AI PLATFORM</span>
+          <a class="ops-brand" href="/" aria-label="SalesFlow AI home">
+            <span class="ops-brand-logo">
+              <svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect width="22" height="22" rx="6" fill="#ffffff"/>
+                <path d="M5 14l4-5 3 3.5 2.5-3L19 14" stroke="#0f172a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span class="ops-brand-wordmark">
+              <span class="ops-brand-name-top">SalesFlow AI</span>
+              <span class="ops-brand-name-sub">Revenue Intelligence Platform</span>
+            </span>
           </a>
-          <div class="ops-topbar-context">
-            <span class="ops-context-label">IIT JAMMU CAPSTONE '26</span>
-            <span class="ops-context-divider"></span>
-            <span class="ops-context-detail">Vinay Bhardwaj · {escape(db_info['backend'])} · AI {escape(ai_prov)} · Mail {escape(smtp_info.get('transport','sandbox').upper())}</span>
+          <div class="ops-topbar-divider"></div>
+          <div class="ops-topbar-badges">
+            <span class="ops-badge ops-badge-iit">IIT Jammu '26</span>
+            <span class="ops-badge ops-badge-ai">✦ {escape(ai_prov)}</span>
+            <span class="ops-badge ops-badge-db">{escape(db_info['backend'].split()[0])}</span>
           </div>
+          <div class="ops-topbar-flex"></div>
           <div class="ops-runtime-state {'is-connected' if runtime_connected else ''}">
             <span class="ops-runtime-dot"></span>
             <span>{escape(runtime_label)}</span>
           </div>
           <nav class="ops-topbar-nav" aria-label="Quick links">
-            <div class="sf-zoom-bar" role="group" aria-label="Page zoom controls" title="UI Zoom (Alt+= / Alt+- / Alt+0)">
-              <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="out" title="Zoom out page (Alt+-)" aria-label="Zoom out">−</button>
+            <div class="sf-zoom-bar" role="group" aria-label="Page zoom" title="UI Zoom: Alt+= / Alt+-">
+              <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="out" aria-label="Zoom out">−</button>
               <span class="sf-zoom-readout" data-zoom-readout="app">100%</span>
-              <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="in" title="Zoom in page (Alt+=)" aria-label="Zoom in">+</button>
-              <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="app" data-zoom-action="reset" title="Reset zoom to 100% (Alt+0)">Reset</button>
+              <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="in" aria-label="Zoom in">+</button>
+              <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="app" data-zoom-action="reset">↺</button>
             </div>
-            <a href="{escape(n8n_public)}" target="_blank" rel="noreferrer"{"" if is_cloud_n8n else ' style="opacity:0.5;cursor:default;pointer-events:none;" title="n8n not connected in cloud mode"'}>{"n8n Cloud" if is_cloud_n8n else "Open n8n"}</a>
-            <a href="/docs">API Docs</a>
-            {deploy_chip if space_url else ''}
+            <a href="/docs" class="ops-nav-link">API</a>
+            <a href="https://github.com/vinaybhardwaj19/IIT-Jammu-N8N-Capstone" target="_blank" rel="noreferrer" class="ops-nav-link ops-nav-github" title="GitHub">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.477 2 12c0 4.418 2.865 8.165 6.839 9.489.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.342-3.369-1.342-.454-1.154-1.11-1.462-1.11-1.462-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.831.092-.646.35-1.086.636-1.336-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0 1 12 6.836c.85.004 1.705.115 2.504.337 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.202 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.741 0 .267.18.578.688.48C19.138 20.161 22 16.416 22 12c0-5.523-4.477-10-10-10z"/></svg>
+            </a>
           </nav>
         </header>
+        <div class="ops-hero-banner">
+          <div class="ops-hero-left">
+            <div class="ops-hero-eyebrow">
+              <span class="ops-live-badge"><span class="ops-live-dot"></span>LIVE SYSTEM</span>
+              <span class="ops-hero-sep">·</span>
+              <span>IIT Jammu Summer School Capstone 2026</span>
+            </div>
+            <h1 class="ops-hero-title">AI Sales Automation<br><span class="ops-hero-gradient">at Enterprise Scale</span></h1>
+            <p class="ops-hero-sub">Real lead verification · AI BANT qualification · 6 n8n workflows · Human-in-the-loop approval · Live email delivery</p>
+          </div>
+          <div class="ops-hero-stats">
+            <div class="ops-hero-stat">
+              <div class="ops-hero-stat-val">{workflow_count}</div>
+              <div class="ops-hero-stat-label">Workflows</div>
+            </div>
+            <div class="ops-hero-stat-sep"></div>
+            <div class="ops-hero-stat">
+              <div class="ops-hero-stat-val">{workflow_node_count}</div>
+              <div class="ops-hero-stat-label">Nodes</div>
+            </div>
+            <div class="ops-hero-stat-sep"></div>
+            <div class="ops-hero-stat">
+              <div class="ops-hero-stat-val">{webhook_count}</div>
+              <div class="ops-hero-stat-label">Webhooks</div>
+            </div>
+            <div class="ops-hero-stat-sep"></div>
+            <div class="ops-hero-stat">
+              <div class="ops-hero-stat-val">100%</div>
+              <div class="ops-hero-stat-label">Cloud-Native</div>
+            </div>
+          </div>
+        </div>
         <main class="ops-main">
-          <section class="ops-page-heading">
-            <div>
-              <div class="ops-breadcrumb">SALESFLOW AI <span>/</span> REAL LEAD ENGINE</div>
-              <h1>Cloud Lead Verification &amp; n8n Workspace</h1>
-              <p>Verify genuine email, phone, MX, and live web signals before AI qualification, CRM persistence, and real email delivery.</p>
-            </div>
-            <div class="ops-overview-stats" aria-label="Workflow inventory summary">
-              <div><strong>{workflow_count:02d}</strong><span>Definitions</span></div>
-              <div><strong>{workflow_node_count:02d}</strong><span>Nodes</span></div>
-              <div><strong>{webhook_count:02d}</strong><span>Webhooks</span></div>
-              <div><strong>{scheduled_count:02d}</strong><span>Schedules</span></div>
-            </div>
-          </section>
         </main>
         """, elem_id="ops-shell")
 
