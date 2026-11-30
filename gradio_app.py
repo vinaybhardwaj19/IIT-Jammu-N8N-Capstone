@@ -3263,12 +3263,13 @@ CSS = """
 }
 
 /* ── 2. Zero-Animation & Static Elements Enforcement ────────────────────────────── */
-*, *::before, *::after {
+/* Suppress Gradio's built-in skeleton/spinner animations only */
+.generating, .pending, .loading,
+.gradio-container .eta-bar,
+.gradio-container .progress-level,
+.gradio-container [data-testid="spinner"] {
   animation: none !important;
-  animation-duration: 0s !important;
-  animation-iteration-count: 0 !important;
   transition: none !important;
-  transition-duration: 0s !important;
 }
 
 .live-pulse-dot, .pulse-dot {
@@ -5953,7 +5954,7 @@ textarea:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
 
 .sf-kpi-label {
   font-size: 10.5px;
-  font-weight: 750;
+  font-weight: 700;
   color: #6b7280;
   text-transform: uppercase;
   letter-spacing: 0.07em;
@@ -6081,10 +6082,75 @@ textarea:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
     font-size: 14px !important;
   }
 }
+
+/* ── Topbar z-index (stays above Gradio blocks) ── */
+.ops-topbar {
+  position: relative;
+  z-index: 100;
+}
+
+/* ── KPI card colored accent bars ── */
+.sf-kpi-card:nth-child(1) { border-left: 4px solid #111827; }
+.sf-kpi-card:nth-child(2) { border-left: 4px solid #2563eb; }
+.sf-kpi-card:nth-child(3) { border-left: 4px solid #059669; }
+.sf-kpi-card:nth-child(4) { border-left: 4px solid #7c3aed; }
+.sf-kpi-card:nth-child(5) { border-left: 4px solid #d97706; }
+
+/* ── Hover lift on KPI cards (smooth) ── */
+.sf-kpi-card {
+  transition: box-shadow 0.18s ease, border-color 0.18s ease !important;
+}
+.sf-kpi-card:hover {
+  box-shadow: 0 6px 18px -4px rgba(17, 24, 39, 0.1) !important;
+}
+
+/* ── Smooth button hover transitions ── */
+button.primary, button.secondary, .sf-zoom-btn,
+button[role="tab"], .workflow-card-button {
+  transition: background 0.15s ease, color 0.15s ease,
+              box-shadow 0.15s ease, transform 0.12s ease,
+              border-color 0.15s ease !important;
+}
+
+/* ── Focus ring for accessibility ── */
+*:focus-visible {
+  outline: 2px solid #2563eb !important;
+  outline-offset: 2px !important;
+}
+
+/* ── Scrollbar styling (desktop) ── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 4px; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+/* ── Active tab underline indicator ── */
+button[role="tab"][aria-selected="true"]::after {
+  content: "";
+  display: block;
+  height: 3px;
+  background: rgba(255,255,255,0.5);
+  border-radius: 2px;
+  margin-top: 4px;
+}
 """
 
 HEAD = """
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<style>
+  /* Fade-in on load for professional first impression */
+  .gradio-container { opacity: 0; transition: opacity 0.4s ease !important; }
+  .gradio-container.sf-loaded { opacity: 1 !important; }
+  /* Presentation mode: hide Gradio footer */
+  footer.svelte-1rjryqp, .svelte-1rjryqp footer, footer { display: none !important; }
+  /* Smooth scrolling */
+  html { scroll-behavior: smooth; }
+  /* Tab scrollbar hide on mobile */
+  div[role="tablist"]::-webkit-scrollbar { display: none; }
+  div[role="tablist"] { -ms-overflow-style: none; scrollbar-width: none; }
+</style>
 <script>
 (function () {
   if (window.__sfZoomInitialized) return;
@@ -6242,6 +6308,15 @@ HEAD = """
     obs.observe(document.body, { childList: true, subtree: true });
   });
   setTimeout(applyAppZoom, 350);
+
+  // Fade in the UI on load
+  function sfFadeIn() {
+    var c = document.querySelector(".gradio-container");
+    if (c) { c.classList.add("sf-loaded"); }
+    else { setTimeout(sfFadeIn, 80); }
+  }
+  window.addEventListener("DOMContentLoaded", sfFadeIn);
+  setTimeout(sfFadeIn, 500);
 })();
 </script>
 """
@@ -7579,8 +7654,8 @@ def build_gradio_app():
               <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="in" title="Zoom in page (Alt+=)" aria-label="Zoom in">+</button>
               <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="app" data-zoom-action="reset" title="Reset zoom to 100% (Alt+0)">Reset</button>
             </div>
-            <a href="{escape(n8n_public)}" target="_blank" rel="noreferrer">Open n8n</a>
-            <a href="/docs">API reference</a>
+            <a href="{escape(n8n_public)}" target="_blank" rel="noreferrer"{"" if is_cloud_n8n else ' style="opacity:0.5;cursor:default;pointer-events:none;" title="n8n not connected in cloud mode"'}>{"n8n Cloud" if is_cloud_n8n else "Open n8n"}</a>
+            <a href="/docs">API Docs</a>
             {deploy_chip if space_url else ''}
           </nav>
         </header>
