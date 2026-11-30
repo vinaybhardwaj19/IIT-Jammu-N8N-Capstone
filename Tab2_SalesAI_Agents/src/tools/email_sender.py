@@ -14,6 +14,7 @@ import html
 import os
 import re
 import smtplib
+import socket
 import ssl
 import requests
 from email.mime.text import MIMEText
@@ -34,7 +35,7 @@ for _p in [
         load_dotenv(os.path.abspath(_p))
 
 def get_smtp_config() -> Dict:
-    """Return active email transport configuration dynamically from environment (SendGrid or SMTP)."""
+    """Return active email transport configuration dynamically from environment (Brevo / Apps Script / SendGrid / SMTP)."""
     host = os.getenv("SMTP_HOST", "smtp.ethereal.email").strip()
     try:
         port = int(os.getenv("SMTP_PORT", "587"))
@@ -45,9 +46,20 @@ def get_smtp_config() -> Dict:
     from_name = os.getenv("SMTP_FROM_NAME", "Vinay Bhardwaj | SalesFlow AI").strip()
     sendgrid_key = os.getenv("SENDGRID_API_KEY", "").strip()
     sendgrid_from = (os.getenv("SENDGRID_FROM_EMAIL") or user or "salesflow@salesflow-ai.app").strip()
+    brevo_key = os.getenv("BREVO_API_KEY", "").strip()
+    brevo_from = (os.getenv("BREVO_FROM_EMAIL") or user or sendgrid_from).strip()
+    apps_script_url = os.getenv("GMAIL_APPS_SCRIPT_URL", "").strip()
     admin_email = os.getenv("ADMIN_EMAIL", "").strip()
     smtp_enabled = bool(user and password)
     sendgrid_enabled = bool(sendgrid_key and sendgrid_from)
+    brevo_enabled = bool(brevo_key and brevo_from)
+    apps_script_enabled = bool(apps_script_url)
+    transport = (
+        "brevo" if brevo_enabled else
+        "apps_script" if apps_script_enabled else
+        "sendgrid" if sendgrid_enabled else
+        ("smtp" if smtp_enabled else "sandbox")
+    )
     return {
         "host": host,
         "port": port,
@@ -57,10 +69,15 @@ def get_smtp_config() -> Dict:
         "sendgrid_key": sendgrid_key,
         "sendgrid_from": sendgrid_from,
         "sendgrid_enabled": sendgrid_enabled,
+        "brevo_key": brevo_key,
+        "brevo_from": brevo_from,
+        "brevo_enabled": brevo_enabled,
+        "apps_script_url": apps_script_url,
+        "apps_script_enabled": apps_script_enabled,
         "smtp_enabled": smtp_enabled,
         "admin_email": admin_email,
-        "enabled": sendgrid_enabled or smtp_enabled,
-        "transport": "sendgrid" if sendgrid_enabled else ("smtp" if smtp_enabled else "sandbox"),
+        "enabled": brevo_enabled or apps_script_enabled or sendgrid_enabled or smtp_enabled,
+        "transport": transport,
     }
 
 
@@ -77,6 +94,116 @@ SMTP_ENABLED  = _cfg["enabled"]
 def can_send_email() -> bool:
     """Check if SendGrid or SMTP is configured."""
     return get_smtp_config()["enabled"]
+
+
+def _send_via_brevo(
+    to_email: str,
+    subject: str,
+    full_html: str,
+    plain_text: str,
+    from_name: str,
+    from_email: str,
+    api_key: str,
+    reply_to: str = "",
+    cc: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Send email via Brevo v3 HTTPS API (port 443, 300 free emails/day — works on Render Free Tier)."""
+    payload: Dict[str, Any] = {
+        "sender": {"name": from_name, "email": from_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "htmlContent": full_html,
+    }
+    if plain_text:
+        payload["textContent"] = plain_text
+    if reply_to:
+        payload["replyTo"] = {"email": reply_to, "name": from_name}
+    if cc:
+        payload["cc"] = [{"email": addr} for addr in cc if addr]
+    try:
+        resp = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
+            json=payload,
+            timeout=12,
+        )
+        if resp.status_code in (200, 201, 202):
+            data = resp.json() if resp.text else {}
+            return {
+                "success": True,
+                "transport": "brevo",
+                "message_id": data.get("messageId", f"brevo-{int(datetime.now().timestamp())}"),
+                "sent_to": to_email,
+                "subject": subject,
+                "sender": f"{from_name} <{from_email}>",
+                "host": "api.brevo.com",
+                "sent_at": datetime.now().isoformat(),
+                "status": "LIVE_DELIVERED_BREVO",
+            }
+        return {
+            "success": False,
+            "transport": "brevo",
+            "error": f"Brevo HTTP {resp.status_code}: {resp.text[:200]}",
+            "sent_at": datetime.now().isoformat(),
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "transport": "brevo",
+            "error": f"Brevo transport error: {exc}",
+            "sent_at": datetime.now().isoformat(),
+        }
+
+
+def _send_via_apps_script(
+    to_email: str,
+    subject: str,
+    full_html: str,
+    plain_text: str,
+    from_name: str,
+    script_url: str,
+    reply_to: str = "",
+) -> Dict[str, Any]:
+    """Send email via Google Apps Script Gmail Web App relay over HTTPS (port 443)."""
+    try:
+        resp = requests.post(
+            script_url,
+            json={
+                "to": to_email,
+                "subject": subject,
+                "htmlBody": full_html,
+                "body": plain_text or subject,
+                "name": from_name,
+                "replyTo": reply_to,
+            },
+            timeout=15,
+            allow_redirects=True,
+        )
+        if resp.status_code == 200:
+            return {
+                "success": True,
+                "transport": "apps_script",
+                "message_id": f"gas-{int(datetime.now().timestamp())}",
+                "sent_to": to_email,
+                "subject": subject,
+                "sender": from_name,
+                "host": "script.google.com",
+                "sent_at": datetime.now().isoformat(),
+                "status": "LIVE_DELIVERED_GMAIL_HTTPS",
+            }
+        return {
+            "success": False,
+            "transport": "apps_script",
+            "error": f"Apps Script HTTP {resp.status_code}: {resp.text[:200]}",
+            "sent_at": datetime.now().isoformat(),
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "transport": "apps_script",
+            "error": f"Apps Script transport error: {exc}",
+            "sent_at": datetime.now().isoformat(),
+        }
 
 
 def _send_via_sendgrid(
@@ -176,7 +303,35 @@ def send_email(
 
     full_html = _wrap_html_template(html_body, subject, recipient_email=to_email)
 
-    # Primary: SendGrid v3 REST API (when SENDGRID_API_KEY set and no file attachments)
+    # Primary HTTPS APIs (port 443 — bypasses cloud outbound SMTP port blocks on Render Free Tier)
+    if cfg["brevo_enabled"] and not attachments:
+        brevo_res = _send_via_brevo(
+            to_email=to_email,
+            subject=subject,
+            full_html=full_html,
+            plain_text=plain_text,
+            from_name=from_name or cfg["from_name"],
+            from_email=cfg["brevo_from"],
+            api_key=cfg["brevo_key"],
+            reply_to=reply_to or cfg["brevo_from"],
+            cc=cc,
+        )
+        if brevo_res.get("success") or (not cfg["apps_script_enabled"] and not cfg["sendgrid_enabled"] and not cfg["smtp_enabled"]):
+            return brevo_res
+
+    if cfg["apps_script_enabled"] and not attachments:
+        gas_res = _send_via_apps_script(
+            to_email=to_email,
+            subject=subject,
+            full_html=full_html,
+            plain_text=plain_text,
+            from_name=from_name or cfg["from_name"],
+            script_url=cfg["apps_script_url"],
+            reply_to=reply_to or cfg["user"],
+        )
+        if gas_res.get("success") or (not cfg["sendgrid_enabled"] and not cfg["smtp_enabled"]):
+            return gas_res
+
     if cfg["sendgrid_enabled"] and not attachments:
         sg_res = _send_via_sendgrid(
             to_email=to_email,
@@ -193,7 +348,7 @@ def send_email(
             return sg_res
 
     if not cfg["smtp_enabled"]:
-        return {"success": False, "error": "Email transport configured for SendGrid failed and SMTP fallback is not set."}
+        return {"success": False, "error": "Configured HTTPS email transport failed and SMTP fallback is not set."}
 
     try:
         msg = MIMEMultipart("alternative")
@@ -457,8 +612,31 @@ def _wrap_html_template(body: str, subject: str, recipient_email: str = "") -> s
 
 
 def get_smtp_status() -> Dict:
-    """Return current active email transport status (SendGrid / SMTP / Sandbox — safe, no secrets exposed)."""
+    """Return current active email transport status (Brevo / Apps Script / SendGrid / SMTP / Sandbox — no secrets exposed)."""
     cfg = get_smtp_config()
+    if cfg["brevo_enabled"]:
+        from_masked = cfg["brevo_from"]
+        return {
+            "configured": True,
+            "transport": "brevo",
+            "host": "api.brevo.com",
+            "port": 443,
+            "user": from_masked,
+            "from_name": cfg["from_name"],
+            "admin_email": cfg["admin_email"],
+            "status": f"Brevo HTTPS API active ({from_masked})",
+        }
+    if cfg["apps_script_enabled"]:
+        return {
+            "configured": True,
+            "transport": "apps_script",
+            "host": "script.google.com",
+            "port": 443,
+            "user": cfg["user"] or "Gmail Relay",
+            "from_name": cfg["from_name"],
+            "admin_email": cfg["admin_email"],
+            "status": "Gmail Apps Script HTTPS relay active",
+        }
     if cfg["sendgrid_enabled"]:
         from_masked = cfg["sendgrid_from"]
         return {
