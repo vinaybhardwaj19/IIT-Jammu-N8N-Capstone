@@ -1,5 +1,15 @@
-# 🚀 SalesAI SDR — Multi-Agent Sales Intelligence System
-### IIT Summer School 2026 | Capstone Project | Vinay Bhardwaj
+---
+title: SalesFlow n8n — IIT Jammu Capstone '26
+emoji: 🚀
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
+# 🚀 SalesFlow n8n & SalesAI SDR — Cloud Multi-Agent Sales Automation
+### IIT Jammu Summer School 2026 | Capstone Project | Vinay Bhardwaj
 
 ---
 
@@ -87,10 +97,24 @@ python main.py --test
 pytest tests -v
 ```
 
-### 7. Cloud Deployment (Render / Docker / Firebase Hosting)
-- **Render (Full Stack):** Push to GitHub and deploy via [`render.yaml`](render.yaml) (`python app.py`, healthcheck `/health`).
-- **Docker:** `docker build -t salesflow-ai . && docker run -p 7860:7860 salesflow-ai`
-- **Firebase Hosting + Backend:** See [`DEPLOY_TO_RENDER.md`](DEPLOY_TO_RENDER.md) and [`firebase.json`](firebase.json) to serve `firebase_public/` alongside your Render or Cloud Run backend.
+### 7. Zero-Localhost Cloud Deployment (HF Spaces + Railway + Supabase + n8n Cloud)
+- **Hugging Face Spaces (Unified Gradio + FastAPI via Docker):** Create a Docker Space, add Secrets from [`.env.cloud.example`](.env.cloud.example), and push `main` (`app.py` serves UI at `/`, API at `/api/*`, docs at `/docs`, health at `/health`).
+- **Railway / Render:** Deploy directly with [`railway.toml`](railway.toml) or [`render.yaml`](render.yaml).
+- **Supabase PostgreSQL:** Set `DATABASE_URL` and run `python migrate_to_supabase.py` to create schema and migrate existing CRM records (falls back cleanly to SQLite WAL when `DATABASE_URL` is unset).
+- **n8n Cloud Workflows:** Import [`Tab1_SalesFlow_N8N/cloud_workflows/`](Tab1_SalesFlow_N8N/cloud_workflows/) (WF-01 Capture + Verify + Email, WF-02 BANT Score + 422 Gate, WF-03 Daily Digest at 09:00 IST) and set `SALESFLOW_API_URL` in n8n env.
+- **Real Lead Verification & Email:** Configure `ABSTRACT_API_KEY` (Email + Phone), `SENDGRID_API_KEY` (or Gmail App Password `SMTP_*`), and `ADMIN_EMAIL`.
+
+```
+Gradio UI (HF Spaces) ──► 4-Layer Verify (Syntax + 200+ Blocklist + Abstract + Phone + DNS/MX + Live Web)
+                                │
+                 ┌──────────────┴──────────────┐
+           Score < 60 / Fake               Verified Lead
+           HTTP 422 REJECTED          AI BANT (Groq/Gemini)
+                                               │
+                                      n8n Cloud Webhooks
+                                     ┌─────────┴─────────┐
+                            Supabase PostgreSQL     SendGrid Real Email + Admin Alert
+```
 
 ---
 

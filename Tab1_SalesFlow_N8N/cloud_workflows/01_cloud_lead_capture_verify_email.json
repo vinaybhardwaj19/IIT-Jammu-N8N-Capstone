@@ -1,0 +1,146 @@
+{
+  "name": "Cloud WF-01 - Lead Capture, Verification, AI BANT & Real Email",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "capture-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cloud-wf01-webhook",
+      "name": "Webhook: Capture Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.item.json.body || $input.item.json;\nconst email = String(raw.email || '').trim();\nconst full_name = String(raw.full_name || raw.name || '').trim();\nconst company = String(raw.company || '').trim();\nif (!email || !email.includes('@')) {\n  return [{ json: { _validation_error: true, status: 'REJECTED_INVALID_INPUT', error: 'Valid email is required' } }];\n}\nreturn [{ json: {\n  _validation_error: false,\n  full_name: full_name || 'Prospect',\n  company: company || email.split('@')[1],\n  email,\n  phone: String(raw.phone || '').trim(),\n  website: String(raw.website || '').trim(),\n  role: String(raw.role || 'Decision Maker').trim(),\n  industry: String(raw.industry || 'Technology').trim(),\n  budget: String(raw.budget || '$25,000 ARR').trim(),\n  notes: String(raw.notes || '').trim(),\n  send_email: raw.send_email !== false,\n  strict_http: false\n}}];"
+      },
+      "id": "cloud-wf01-validate",
+      "name": "Code: Normalize & Validate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json._validation_error }}",
+              "value2": false
+            }
+          ]
+        }
+      },
+      "id": "cloud-wf01-if-valid",
+      "name": "IF: Payload Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.SALESFLOW_API_URL || 'https://salesflow-api.railway.app') + '/api/lead/verify-and-process' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "cloud-wf01-api",
+      "name": "HTTP: Verify, AI BANT, DB & Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.saved_to_db === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "cloud-wf01-if-real",
+      "name": "IF: Lead Verified Real?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1160, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cloud-wf01-ok",
+      "name": "Respond: HTTP 200 Verified & Processed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1400, 140]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'REJECTED_UNVERIFIED', code: 422, error: $json.error || 'Lead failed multi-layer verification', warnings: $json.warnings || [] }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "cloud-wf01-422",
+      "name": "Respond: HTTP 422 Rejected Fake Lead",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1400, 320]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'BAD_REQUEST', code: 400, error: $json.error }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "cloud-wf01-400",
+      "name": "Respond: HTTP 400 Invalid Input",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [920, 440]
+    }
+  ],
+  "connections": {
+    "Webhook: Capture Lead": {
+      "main": [[{ "node": "Code: Normalize & Validate Payload", "type": "main", "index": 0 }]]
+    },
+    "Code: Normalize & Validate Payload": {
+      "main": [[{ "node": "IF: Payload Valid?", "type": "main", "index": 0 }]]
+    },
+    "IF: Payload Valid?": {
+      "main": [
+        [{ "node": "HTTP: Verify, AI BANT, DB & Email", "type": "main", "index": 0 }],
+        [{ "node": "Respond: HTTP 400 Invalid Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP: Verify, AI BANT, DB & Email": {
+      "main": [[{ "node": "IF: Lead Verified Real?", "type": "main", "index": 0 }]]
+    },
+    "IF: Lead Verified Real?": {
+      "main": [
+        [{ "node": "Respond: HTTP 200 Verified & Processed", "type": "main", "index": 0 }],
+        [{ "node": "Respond: HTTP 422 Rejected Fake Lead", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

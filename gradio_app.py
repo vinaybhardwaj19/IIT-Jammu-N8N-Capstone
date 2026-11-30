@@ -45,12 +45,16 @@ from salesai_agents.objection_crm_agents import ObjectionHandlerAgent
 from salesai_agents.crm_manager_agent import CRMManagerAgent
 from salesai_agents.meeting_coordinator_agent import MeetingCoordinatorAgent
 from tools.crm_database import (
+    get_connection, get_db_backend_info,
     get_all_leads, get_pipeline_stats, upsert_lead, get_lead, init_database,
     mark_email_sent, estimate_deal_amount, log_activity, get_activities, update_lead_stage,
     get_pending_approvals, get_approval_history, process_approval_decision,
     create_approval_request, seed_default_hitl_queue, get_approval_by_token
 )
-from tools.email_sender import send_cold_email, get_smtp_status, _sanitize_email_html_body
+from tools.email_sender import (
+    send_cold_email, send_and_log_cold_email, send_admin_alert_email,
+    send_hitl_approval_email, get_smtp_status, _sanitize_email_html_body
+)
 from tools.web_research import verify_real_lead
 from tools.revops_engine import (
     generate_kanban_board_html, calculate_deterministic_roi,
@@ -58,6 +62,37 @@ from tools.revops_engine import (
     simulate_markov_pipeline_velocity, normalize_stage
 )
 from tools.knowledge_rag import query_battlecard, get_roi_summary, search_sales_knowledge, BATTLECARDS, CASE_STUDIES, ROI_BENCHMARKS
+
+# ── Runtime Cloud URL Helpers ─────────────────────────────────
+def get_default_webhook_url() -> str:
+    """Resolve n8n base webhook URL from environment, defaulting to local n8n in dev."""
+    env_url = (os.getenv("N8N_WEBHOOK_URL") or "").strip()
+    if env_url:
+        if "/webhook/" in env_url or env_url.rstrip("/").endswith("/webhook"):
+            return env_url.rstrip("/") + ("/salesflow" if env_url.rstrip("/").endswith("/webhook") else "")
+        return env_url.rstrip("/") + "/webhook/salesflow"
+    return "http://localhost:5678/webhook/salesflow"
+
+
+def get_public_n8n_url() -> str:
+    """Resolve user-facing n8n URL without hardcoding localhost in cloud deployments."""
+    pub = (os.getenv("N8N_PUBLIC_URL") or "").strip().rstrip("/")
+    if pub:
+        return pub
+    wh = get_default_webhook_url()
+    if "/webhook" in wh:
+        return wh.split("/webhook", 1)[0].rstrip("/")
+    return "http://localhost:5678"
+
+
+def get_public_app_url() -> str:
+    """Resolve public URL of this Gradio+FastAPI app when deployed to HF Spaces / Railway / Render."""
+    for key in ("PUBLIC_APP_URL", "RENDER_EXTERNAL_URL", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
+        val = (os.getenv(key) or "").strip().rstrip("/")
+        if val:
+            return val if val.startswith(("http://", "https://")) else f"https://{val}"
+    return ""
+
 
 # ── N8N Workflow files path ────────────────────────────────────
 WORKFLOWS_DIR = os.path.join(ROOT, "Tab1_SalesFlow_N8N", "workflows")
@@ -954,6 +989,7 @@ def execute_n8n_workflow(
     session_state: Optional[Dict[str, Any]] = None,
     custom_website: str = "",
     progress=gr.Progress(),
+    custom_phone: str = "",
 ):
     """POST the selected workflow payload to its actual n8n webhook."""
     import urllib.error
@@ -994,6 +1030,8 @@ def execute_n8n_workflow(
     )
     if str(custom_website or "").strip():
         lead["website"] = str(custom_website).strip()
+    if str(custom_phone or "").strip():
+        lead["phone"] = str(custom_phone).strip()
     if not any(str(lead.get(f) or "").strip() for f in ("full_name", "company", "email")):
         message = "Enter a contact name, company, or email address before live execution."
         return f"### Execution paused\n\n> {message}", "{}", (
@@ -1002,7 +1040,7 @@ def execute_n8n_workflow(
         )
 
     config = session_state or {}
-    configured_url = str(config.get("webhook_url") or "http://127.0.0.1:5678/webhook/salesflow").strip()
+    configured_url = str(config.get("webhook_url") or get_default_webhook_url()).strip()
     parsed_url = urllib.parse.urlsplit(configured_url)
     if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
         message = "The configured n8n webhook URL must be a valid HTTP or HTTPS URL."
@@ -1030,6 +1068,7 @@ def execute_n8n_workflow(
         "full_name": str(lead.get("full_name") or "").strip(),
         "company": str(lead.get("company") or "").strip(),
         "email": str(lead.get("email") or "").strip(),
+        "phone": str(lead.get("phone") or "").strip(),
         "role": str(lead.get("role") or "").strip(),
         "industry": str(lead.get("industry") or "").strip(),
         "budget": str(lead.get("budget") or "").strip(),
@@ -1162,9 +1201,11 @@ def verify_and_run_real_lead(
     custom_budget: str,
     custom_website: str,
     custom_notes: str,
+    custom_phone: str = "",
+    send_real_email: bool = False,
     progress=gr.Progress(),
 ):
-    """Verify a lead live on the internet (DNS/MX + website + Wikipedia + news), run live AI BANT, and save to SQLite CRM."""
+    """Verify a lead live on the internet (Email 4-layer + Abstract API + Phone + DNS/MX + Website + Wikipedia + News), run AI BANT, persist to DB, and optionally send real email."""
     if lead_label == "— Enter manually —" and not all(
         str(value or "").strip() for value in (custom_name, custom_company, custom_email)
     ):
@@ -1176,40 +1217,47 @@ def verify_and_run_real_lead(
 
     lead = _workflow_lead(
         lead_label, custom_name, custom_company, custom_email, custom_role,
-        custom_industry, custom_budget, custom_notes,
+        custom_industry, custom_budget, custom_notes, custom_website,
     )
     if str(custom_website or "").strip():
         lead["website"] = str(custom_website).strip()
+    if str(custom_phone or "").strip():
+        lead["phone"] = str(custom_phone).strip()
 
     if progress:
-        progress(0.2, desc="Verifying email domain, MX records, website & public web data...")
+        progress(0.2, desc="Verifying email, phone, MX records, website & public web data...")
     verification = verify_real_lead(
         full_name=str(lead.get("full_name") or "").strip(),
         company=str(lead.get("company") or "").strip(),
         email=str(lead.get("email") or "").strip(),
         website=str(lead.get("website") or "").strip(),
         industry=str(lead.get("industry") or "").strip(),
+        phone=str(lead.get("phone") or "").strip(),
     )
     if not lead.get("website") and verification.get("website_checked"):
         lead["website"] = verification["website_checked"]
+    if not lead.get("phone") and verification.get("phone"):
+        lead["phone"] = verification["phone"]
 
     if not verification.get("is_real_lead"):
-        warnings = verification.get("warnings") or ["Domain or email verification failed."]
-        payload_json = json.dumps({"verification": verification, "saved_to_crm": False}, indent=2, ensure_ascii=False, default=str)
+        warnings = verification.get("warnings") or ["Domain, email, or phone verification failed."]
+        payload_json = json.dumps({"http_code": 422, "verification": verification, "saved_to_crm": False}, indent=2, ensure_ascii=False, default=str)
+        phone_status = "Invalid / Fake" if verification.get("phone_valid") is False else ("Verified" if verification.get("phone_valid") else "Not provided")
         trace = (
-            f"### Lead Verification Failed (`UNVERIFIED_OR_FAKE`)\n\n"
+            f"### Lead Verification Failed (`UNVERIFIED_OR_FAKE` · HTTP 422)\n\n"
             f"- **Contact:** {lead.get('full_name')} ({lead.get('email')})\n"
+            f"- **Phone:** {lead.get('phone') or '—'} ({phone_status})\n"
             f"- **Company:** {lead.get('company')}\n"
             f"- **Verification Score:** {verification.get('verification_score', 0)}/100\n"
             f"- **DNS A Record:** {'Found' if verification.get('dns_a_valid') else 'Not found'}\n"
             f"- **DNS MX Records:** {'Found' if verification.get('mx_records_found') else 'None'}\n"
-            f"- **Saved to CRM:** No (unverified/fake leads are blocked from CRM)\n\n"
+            f"- **Saved to CRM:** No (unverified/fake leads are blocked)\n\n"
             f"**Warnings:**\n" + "\n".join(f"- {w}" for w in warnings)
         )
         summary_card = f'''<div class="workflow-summary-card error">
           <div class="summary-card-top">
-            <div class="summary-status-badge error"><span>UNVERIFIED / FAKE LEAD BLOCKED</span></div>
-            <div class="summary-meta-pills"><span class="meta-pill">Verification {verification.get('verification_score', 0)}/100</span><span class="meta-pill">Not saved to CRM</span></div>
+            <div class="summary-status-badge error"><span>UNVERIFIED / FAKE LEAD BLOCKED (422)</span></div>
+            <div class="summary-meta-pills"><span class="meta-pill">Verify {verification.get('verification_score', 0)}/100</span><span class="meta-pill">Not saved to CRM</span></div>
           </div>
           <div class="summary-card-content">
             <h4 class="summary-title">{escape(str(lead.get("full_name") or "Unknown"))} · {escape(str(lead.get("company") or "Unknown"))}</h4>
@@ -1219,7 +1267,7 @@ def verify_and_run_real_lead(
         return trace, f"```json\n{payload_json}\n```", summary_card
 
     if progress:
-        progress(0.55, desc="Running live AI BANT qualification...")
+        progress(0.5, desc="Running live AI BANT qualification...")
     pool = get_agents()
     merged_intel = {
         "live_enrichment": verification.get("enrichment", {}),
@@ -1228,6 +1276,7 @@ def verify_and_run_real_lead(
             "verification_score": verification["verification_score"],
             "mx_records_found": verification["mx_records_found"],
             "website_live": verification["website_live"],
+            "phone_valid": verification.get("phone_valid"),
         },
     }
     qual_res = pool["qualify"].run({"lead": lead, "intelligence": merged_intel})
@@ -1236,8 +1285,9 @@ def verify_and_run_real_lead(
     score = int(qual.get("composite_score", 0) or 0)
     temp = qual.get("lead_temperature", "Cold")
 
+    db_info = get_db_backend_info()
     if progress:
-        progress(0.85, desc="Saving verified lead to SQLite CRM...")
+        progress(0.75, desc=f"Saving verified lead to {db_info['backend']}...")
     lead.update({
         "lead_id": lead.get("lead_id") or f"LEAD-REAL-{datetime.now().strftime('%Y%m%d%H%M%S')}",
         "composite_score": score,
@@ -1255,6 +1305,31 @@ def verify_and_run_real_lead(
         f"Verified ({verification['verified_status']}, {verification['verification_score']}/100) | BANT {score}/100 ({temp}) via {ai_meta.get('provider')}",
     )
 
+    email_dispatch = None
+    admin_alert = None
+    if send_real_email:
+        if progress:
+            progress(0.9, desc="Drafting & dispatching real outreach email + admin alert...")
+        try:
+            generated = pool["email"].run({
+                "lead": {**lead, "lead_id": saved_id},
+                "intelligence": merged_intel,
+                "qualification": qual,
+                "email_type": "cold",
+                "sender_name": "Vinay Bhardwaj",
+                "sender_title": "Account Executive, SalesFlow AI",
+            })
+            email_payload = generated.get("email", {}) or {}
+            email_dispatch = send_and_log_cold_email(
+                {**lead, "lead_id": saved_id},
+                email_payload,
+                sender_name="Vinay Bhardwaj",
+                lead_id=saved_id,
+            )
+            admin_alert = send_admin_alert_email(lead, verification, qual)
+        except Exception as email_exc:
+            email_dispatch = {"success": False, "error": str(email_exc)}
+
     if progress:
         progress(1.0, desc="Real lead verified, scored, and saved to CRM.")
 
@@ -1264,10 +1339,13 @@ def verify_and_run_real_lead(
 
     full_result = {
         "lead_id": saved_id,
+        "database_backend": db_info["backend"],
         "verification": verification,
         "ai_provider": ai_meta.get("provider"),
         "fallback_mode": ai_meta.get("fallback_mode"),
         "qualification": qual,
+        "email_dispatch": email_dispatch,
+        "admin_alert": admin_alert,
         "saved_to_crm": True,
     }
     payload_json = json.dumps(full_result, indent=2, ensure_ascii=False, default=str)
@@ -1275,18 +1353,33 @@ def verify_and_run_real_lead(
     mx_list = ", ".join(verification.get("mx_hosts") or []) or "None"
     tech_list = ", ".join(verification.get("tech_stack_detected") or []) or "None detected"
     sources_list = ", ".join(verification.get("data_sources") or []) or "dns"
+    phone_lbl = (
+        f"Valid ({verification.get('phone')} · {verification.get('phone_country') or 'Verified'})"
+        if verification.get("phone_valid") is True
+        else ("Not provided" if verification.get("phone_valid") is None else "Invalid")
+    )
+    abs_info = verification.get("abstract_email") or {}
+    abs_lbl = abs_info.get("deliverability", "NOT_CONFIGURED") if abs_info.get("configured") else "Free DNS/DoH Mode"
+    email_status_lbl = (
+        f"{email_dispatch.get('status')} ({email_dispatch.get('transport', '')})"
+        if email_dispatch else "Not requested (check 'Send real outreach email' to dispatch)"
+    )
+
     trace = (
         f"### Real Lead Verification & Live AI Result\n\n"
         f"| Check | Live Result |\n"
         f"|---|---|\n"
         f"| **Verification Status** | `{verification['verified_status']}` ({verification['verification_score']}/100) |\n"
         f"| **Email Domain / MX** | `{verification['domain']}` · MX: `{mx_list}` |\n"
+        f"| **Abstract Email API** | `{abs_lbl}` |\n"
+        f"| **Phone Validation** | `{phone_lbl}` |\n"
         f"| **Website Live** | `{'Yes' if verification['website_live'] else 'No'}` ({verification.get('website_title') or verification.get('website_checked') or 'N/A'}) |\n"
         f"| **Tech Stack Detected** | `{tech_list}` |\n"
         f"| **Web Sources** | `{sources_list}` (Wikipedia: {'Yes' if verification['wikipedia_found'] else 'No'}, News: {verification['news_count']}) |\n"
         f"| **AI Provider** | `{provider_label}` |\n"
         f"| **BANT Score & Tier** | **{score}/100** · `{temp}` · `{qual.get('qualification_status', 'UNKNOWN')}` |\n"
-        f"| **SQLite CRM Record** | Saved (`{saved_id}`) |\n"
+        f"| **CRM Backend ({db_info['backend']})** | Saved (`{saved_id}`) |\n"
+        f"| **Outreach Email Dispatch** | `{email_status_lbl}` |\n"
     )
     summary_card = f'''<div class="workflow-summary-card live">
       <div class="summary-card-top">
@@ -1299,7 +1392,7 @@ def verify_and_run_real_lead(
       </div>
       <div class="summary-card-content">
         <h4 class="summary-title">{escape(str(lead.get("full_name")))} · {escape(str(lead.get("company")))}</h4>
-        <p class="summary-desc">Verified <code>{escape(verification['domain'])}</code> (MX: {escape('OK' if verification['mx_records_found'] else 'Missing')}, Website: {escape('Live' if verification['website_live'] else 'Unreachable')}) and saved to CRM as <code>{escape(saved_id)}</code>.</p>
+        <p class="summary-desc">Verified <code>{escape(verification['domain'])}</code> (MX: {escape('OK' if verification['mx_records_found'] else 'Missing')}, Website: {escape('Live' if verification['website_live'] else 'Unreachable')}) and saved to {escape(db_info['backend'])} as <code>{escape(saved_id)}</code>.</p>
       </div>
     </div>'''
     return trace, f"```json\n{payload_json}\n```", summary_card
@@ -6098,13 +6191,17 @@ def run_knowledge_rag_search(query: str) -> str:
 
 def get_n8n_live_health() -> str:
     import urllib.request
-    try:
-        req = urllib.request.urlopen("http://127.0.0.1:5678/healthz", timeout=1.5)
-        if req.status == 200:
-            return "ONLINE (Port 5678 reachable)"
-    except Exception:
-        pass
-    return "STANDBY (Local webhook simulation active)"
+    base = get_public_n8n_url().rstrip("/")
+    for probe in (f"{base}/healthz", base):
+        try:
+            req = urllib.request.urlopen(probe, timeout=1.8)
+            if 200 <= req.status < 400:
+                is_cloud = not ("localhost" in base or "127.0.0.1" in base)
+                return f"ONLINE ({'Cloud n8n connected' if is_cloud else 'Port 5678 reachable'})"
+        except Exception:
+            continue
+    return "STANDBY (Local simulation active)"
+
 
 # ══════════════════════════════════════════════════════════════
 # GRADIO UI BUILDER
@@ -6112,9 +6209,7 @@ def get_n8n_live_health() -> str:
 
 
 def render_database_audit_trail_html(lead_filter: str = "All Leads", type_filter: str = "All Activities") -> str:
-    import sqlite3
-    conn = sqlite3.connect("salesai.db", timeout=5.0)
-    conn.row_factory = sqlite3.Row
+    conn = get_connection()
     query = """
         SELECT a.id, a.lead_id, a.activity_type, a.description, a.outcome, a.performed_by, a.created_at,
                COALESCE(l.full_name, 'System') as full_name,
@@ -6940,38 +7035,140 @@ def build_gradio_app():
     )
     runtime_health = get_n8n_live_health()
     runtime_connected = runtime_health.startswith("ONLINE")
-    runtime_label = "n8n instance connected" if runtime_connected else "Local simulation ready"
+    n8n_public = get_public_n8n_url()
+    db_info = get_db_backend_info()
+    smtp_info = get_smtp_status()
+    ai_prov = (os.getenv("AI_PROVIDER") or "groq").upper()
+    is_cloud_n8n = not ("localhost" in n8n_public or "127.0.0.1" in n8n_public)
+    runtime_label = ("n8n Cloud connected" if is_cloud_n8n else "n8n connected") if runtime_connected else "Cloud/Local Ready"
+    space_url = get_public_app_url()
+    deploy_chip = f'<a href="{escape(space_url)}" target="_blank" rel="noreferrer">{escape(space_url)}</a>' if space_url else '<a href="/docs">API reference</a>'
+
+    def _render_live_demo_dashboard_html() -> str:
+        """Render the conference Live Demo Dashboard HTML from live DB telemetry."""
+        try:
+            stats = get_pipeline_stats()
+            leads = get_all_leads(limit=5)
+            all_leads_snap = get_all_leads(limit=2000)
+            total = int(stats.get("total_leads", 0) or 0)
+            hot = int(stats.get("hot_leads", 0) or 0)
+            pipeline_val = sum(estimate_deal_amount(l.get("estimated_deal_size")) or 0 for l in all_leads_snap)
+            conn = get_connection()
+            emails_sent = conn.execute("SELECT COUNT(*) FROM emails WHERE sent=1").fetchone()[0]
+            conn.close()
+        except Exception:
+            total, hot, pipeline_val, emails_sent, leads = 0, 0, 0.0, 0, []
+
+        db_now = get_db_backend_info()
+        smtp_now = get_smtp_status()
+        ai_now = (os.getenv("AI_PROVIDER") or "groq").upper()
+        abs_now = "Active" if (os.getenv("ABSTRACT_API_KEY") or os.getenv("ABSTRACT_EMAIL_API_KEY")) else "DNS/DoH Free"
+        feed_rows = "".join(
+            f"""<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #e2e8f0;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <strong style="color:#111827;font-size:13.5px;">{escape(str(l.get('full_name') or 'Unknown'))}</strong>
+                  <span style="color:#475569;font-size:12.5px;"> · {escape(str(l.get('company') or 'Company'))}</span><br>
+                  <span style="color:#64748b;font-size:11.5px;font-family:monospace;">{escape(str(l.get('email') or '—'))} · {escape(str(l.get('phone') or 'No phone'))}</span>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <span style="background:#f1f5f9;color:#111827;font-weight:700;font-size:11.5px;padding:3px 9px;border-radius:9999px;">BANT {int(l.get('composite_score') or 0)}/100</span>
+                  <span style="background:#ecfdf5;color:#047857;font-weight:700;font-size:11.5px;padding:3px 9px;border-radius:9999px;">{escape(str(l.get('lead_temperature') or 'Cold'))}</span>
+                  <span style="color:#475569;font-size:11.5px;font-weight:600;">{escape(str(l.get('pipeline_stage') or 'New Lead'))}</span>
+                </div>
+            </div>"""
+            for l in leads
+        ) or '<div style="padding:16px;color:#64748b;font-size:13px;">No leads recorded yet. Click "Run Live E2E Demo (Supabase)" below.</div>'
+
+        return f"""
+        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:18px;">
+            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
+              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Total Leads</div>
+              <div style="font-size:26px;font-weight:800;color:#111827;margin-top:4px;">{total}</div>
+            </div>
+            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
+              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Hot Accounts</div>
+              <div style="font-size:26px;font-weight:800;color:#2563eb;margin-top:4px;">{hot}</div>
+            </div>
+            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
+              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Emails Sent</div>
+              <div style="font-size:26px;font-weight:800;color:#059669;margin-top:4px;">{emails_sent}</div>
+            </div>
+            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
+              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Pipeline Value</div>
+              <div style="font-size:26px;font-weight:800;color:#111827;margin-top:4px;">${pipeline_val:,.0f}</div>
+            </div>
+            <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
+              <div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;">Active Stack</div>
+              <div style="font-size:13px;font-weight:700;color:#111827;margin-top:6px;">{escape(db_now['backend'])}<br><span style="color:#059669;">AI: {escape(ai_now)} · Verify: {escape(abs_now)}</span><br><span style="color:#2563eb;">Mail: {escape(smtp_now.get('transport','sandbox').upper())}</span></div>
+            </div>
+          </div>
+
+          <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:18px;">
+            <div style="font-size:11px;font-weight:800;color:#111827;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:10px;">Cloud Verification &amp; Automation Architecture</div>
+            <svg viewBox="0 0 920 110" width="100%" height="110" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cloud Architecture">
+              <defs><marker id="arch-arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="#111827"/></marker></defs>
+              <rect x="8" y="20" width="136" height="68" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
+              <text x="76" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">1. Gradio UI</text>
+              <text x="76" y="66" text-anchor="middle" font-size="9.5" fill="#475569">Lead Intake</text>
+              <line x1="144" y1="54" x2="178" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+              <rect x="182" y="20" width="152" height="68" rx="10" fill="#f8fafc" stroke="#2563eb" stroke-width="1.6"/>
+              <text x="258" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">2. Verify Gate</text>
+              <text x="258" y="66" text-anchor="middle" font-size="9.5" fill="#475569">Email+Phone+DNS/MX</text>
+              <line x1="334" y1="54" x2="368" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+              <rect x="372" y="20" width="144" height="68" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
+              <text x="444" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">3. AI BANT ({escape(ai_now)})</text>
+              <text x="444" y="66" text-anchor="middle" font-size="9.5" fill="#475569">Reject Fake (422)</text>
+              <line x1="516" y1="54" x2="550" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+              <rect x="554" y="20" width="144" height="68" rx="10" fill="#f8fafc" stroke="#059669" stroke-width="1.6"/>
+              <text x="626" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">4. n8n Cloud</text>
+              <text x="626" y="66" text-anchor="middle" font-size="9.5" fill="#475569">WF-01..03 Webhooks</text>
+              <line x1="698" y1="54" x2="732" y2="54" stroke="#111827" stroke-width="1.5" marker-end="url(#arch-arr)"/>
+              <rect x="736" y="20" width="174" height="68" rx="10" fill="#ffffff" stroke="#111827" stroke-width="1.6"/>
+              <text x="823" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#111827">5. DB + SendGrid</text>
+              <text x="823" y="66" text-anchor="middle" font-size="9.5" fill="#475569">{escape(db_now['backend'])}</text>
+            </svg>
+          </div>
+
+          <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+            <div style="padding:12px 16px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:12px;font-weight:800;color:#111827;text-transform:uppercase;letter-spacing:0.05em;">Recent Leads Processed</div>
+            {feed_rows}
+          </div>
+        </div>
+        """
+
     with gr.Blocks(
-        title="n8n Workflow Operations (IIT Jammu Capstone '26)"
+        title="SalesFlow n8n — IIT Jammu Summer School 2026 | Vinay Bhardwaj"
     ) as demo:
         gr.HTML(f"<style>{CSS}</style>", elem_id="ops-css")
 
         gr.HTML(f"""
         <header class="ops-topbar">
-          <a class="ops-brand" href="/" aria-label="Workflow operations home">
+          <a class="ops-brand" href="/" aria-label="SalesFlow n8n home">
             <span class="ops-brand-mark">n8n</span>
-            <span class="ops-brand-name">WORKFLOW<br>OPERATIONS</span>
+            <span class="ops-brand-name">SALESFLOW<br>AI PLATFORM</span>
           </a>
           <div class="ops-topbar-context">
-            <span class="ops-context-label">AUTOMATION CONTROL</span>
+            <span class="ops-context-label">IIT JAMMU CAPSTONE '26</span>
             <span class="ops-context-divider"></span>
-            <span class="ops-context-detail">Local export catalog</span>
+            <span class="ops-context-detail">Vinay Bhardwaj · {escape(db_info['backend'])} · AI {escape(ai_prov)} · Mail {escape(smtp_info.get('transport','sandbox').upper())}</span>
           </div>
           <div class="ops-runtime-state {'is-connected' if runtime_connected else ''}">
             <span class="ops-runtime-dot"></span>
             <span>{escape(runtime_label)}</span>
           </div>
           <nav class="ops-topbar-nav" aria-label="Quick links">
-            <a href="http://localhost:5678" target="_blank" rel="noreferrer">Open n8n</a>
+            <a href="{escape(n8n_public)}" target="_blank" rel="noreferrer">Open n8n</a>
             <a href="/docs">API reference</a>
+            {deploy_chip if space_url else ''}
           </nav>
         </header>
         <main class="ops-main">
           <section class="ops-page-heading">
             <div>
-              <div class="ops-breadcrumb">OPERATIONS <span>/</span> WORKFLOWS</div>
-              <h1>Automation workspace</h1>
-              <p>Inspect workflow definitions, validate execution paths, and control n8n runs.</p>
+              <div class="ops-breadcrumb">SALESFLOW AI <span>/</span> REAL LEAD ENGINE</div>
+              <h1>Cloud Lead Verification &amp; n8n Workspace</h1>
+              <p>Verify genuine email, phone, MX, and live web signals before AI qualification, CRM persistence, and real email delivery.</p>
             </div>
             <div class="ops-overview-stats" aria-label="Workflow inventory summary">
               <div><strong>{workflow_count:02d}</strong><span>Definitions</span></div>
@@ -6986,7 +7183,7 @@ def build_gradio_app():
         # Isolated Session State for Bring-Your-Own-Key (BYOK) & Webhooks
         session_state = gr.State(value={
             "api_key": "",
-            "webhook_url": "http://localhost:5678/webhook/salesflow",
+            "webhook_url": get_default_webhook_url(),
             "model": "gemini-2.5-flash"
         })
 
@@ -7027,7 +7224,57 @@ def build_gradio_app():
                     btn_jump_to_feature = gr.Button("Open Feature in Dashboard", variant="primary", scale=1)
                 tour_chapter_state = gr.State(value=0)
 
-            with gr.Tabs(elem_id="main-nav-tabs", selected="mod-n8n") as main_nav_tabs:
+            with gr.Tabs(elem_id="main-nav-tabs", selected="mod-demo") as main_nav_tabs:
+
+                    # ── MODULE 0: LIVE CONFERENCE DEMO DASHBOARD ────────────
+                    with gr.TabItem("Live Demo Dashboard", id="mod-demo"):
+                        gr.HTML("""
+                        <div style="background:#ffffff;border:1.5px solid #111827;border-radius:12px;padding:16px 22px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                          <div>
+                            <div style="font-size:11px;font-weight:800;color:#2563eb;text-transform:uppercase;letter-spacing:0.06em;">IIT Jammu Summer School 2026 · Vinay Bhardwaj</div>
+                            <div style="font-size:19px;font-weight:800;color:#111827;margin-top:2px;">Live Real-Lead Verification &amp; Cloud Automation Dashboard</div>
+                            <div style="font-size:13px;color:#475569;margin-top:3px;">Real-time metrics, multi-layer verification gate, n8n workflow bridge, and CRM persistence.</div>
+                          </div>
+                          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <span class="status-pill success">REAL VERIFICATION GATE</span>
+                            <span class="status-pill info">ZERO-LOCALHOST READY</span>
+                          </div>
+                        </div>
+                        """)
+                        with gr.Row():
+                            demo_run_btn = gr.Button("Run Live E2E Demo (Supabase Real Lead)", variant="primary", scale=2)
+                            demo_refresh_btn = gr.Button("Refresh Live Dashboard", variant="secondary", scale=1)
+                        demo_board_html = gr.HTML(_render_live_demo_dashboard_html())
+                        demo_live_summary = gr.HTML(value="")
+                        demo_live_trace = gr.Markdown(value="")
+                        demo_live_json = gr.Markdown(value="", visible=False)
+
+                        def _run_conference_live_demo(progress=gr.Progress()):
+                            trace, payload_md, summary_card = verify_and_run_real_lead(
+                                "WF-01",
+                                "— Enter manually —",
+                                "Paul Copplestone",
+                                "Supabase",
+                                "paul@supabase.com",
+                                "CEO & Co-Founder",
+                                "Developer Tools / SaaS",
+                                "$50,000 ARR",
+                                "https://supabase.com",
+                                "Conference live end-to-end verification demonstration",
+                                custom_phone="+1-415-890-1234",
+                                send_real_email=False,
+                                progress=progress,
+                            )
+                            return _render_live_demo_dashboard_html(), summary_card, trace, payload_md
+
+                        demo_run_btn.click(
+                            fn=_run_conference_live_demo,
+                            outputs=[demo_board_html, demo_live_summary, demo_live_trace, demo_live_json],
+                        )
+                        demo_refresh_btn.click(
+                            fn=_render_live_demo_dashboard_html,
+                            outputs=[demo_board_html],
+                        )
 
                     # ── MODULE 1: N8N WORKFLOWS & ORCHESTRATION ─────────────
                     with gr.TabItem("n8n Workflows", id="mod-n8n"):
@@ -7144,18 +7391,23 @@ def build_gradio_app():
                                             sim_role = gr.Textbox(label="Role / title", placeholder="CEO & Co-Founder")
                                         with gr.Row(elem_classes=["runner-fields"]):
                                             sim_email = gr.Textbox(label="Email address", placeholder="paul@supabase.com")
+                                            sim_phone = gr.Textbox(label="Phone number", placeholder="+1-415-890-1234 or +91-9876543210")
                                             sim_website = gr.Textbox(label="Website", placeholder="https://supabase.com")
+                                        with gr.Row(elem_classes=["runner-fields"]):
                                             sim_industry = gr.Textbox(label="Industry", placeholder="Developer Tools / SaaS")
-                                        with gr.Row(elem_classes=["runner-fields-2"]):
                                             sim_budget = gr.Textbox(label="Budget", placeholder="$25,000-50,000/year")
                                             sim_notes = gr.Textbox(
                                                 label="Additional payload context",
                                                 placeholder="Add relevant lead or workflow context.",
                                                 lines=1,
                                             )
+                                        sim_send_email = gr.Checkbox(
+                                            label="Send real cold outreach email + admin alert after verification (requires SendGrid or SMTP)",
+                                            value=False,
+                                        )
                                         gr.HTML("""
                                         <div class="runner-live-note">
-                                          <strong>Verify &amp; Run Real Lead</strong> checks DNS/MX + live website + Wikipedia/News + live AI scoring + saves verified leads to SQLite CRM. <strong>Execute in n8n</strong> triggers your live n8n webhook.
+                                          <strong>Verify &amp; Run Real Lead</strong> runs 4-layer Email + Abstract API + Phone + DNS/MX + Website + Wikipedia/News + live AI scoring + CRM save. Fake leads are blocked (HTTP 422). <strong>Execute in n8n</strong> triggers your live n8n webhook.
                                         </div>
                                         """)
                                         with gr.Row(elem_classes=["runner-actions"]):
@@ -7200,15 +7452,17 @@ def build_gradio_app():
 
                                 sim_preset.change(
                                     lambda x: [get_lead_by_label(x).get(k, "") for k in
-                                               ["full_name", "company", "role", "email", "website", "industry", "budget", "notes"]]
-                                    if x != "— Enter manually —" else ["", "", "", "", "", "", "", ""],
+                                               ["full_name", "company", "role", "email", "phone", "website", "industry", "budget", "notes"]]
+                                    if x != "— Enter manually —" else ["", "", "", "", "", "", "", "", ""],
                                     inputs=sim_preset,
-                                    outputs=[sim_name, sim_company, sim_role, sim_email, sim_website, sim_industry, sim_budget, sim_notes]
+                                    outputs=[sim_name, sim_company, sim_role, sim_email, sim_phone, sim_website, sim_industry, sim_budget, sim_notes]
                                 )
 
                                 real_btn.click(
-                                    verify_and_run_real_lead,
-                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_website, sim_notes],
+                                    lambda wf, pr, nm, co, em, rl, ind, bd, ws, nt, ph, snd: verify_and_run_real_lead(
+                                        wf, pr, nm, co, em, rl, ind, bd, ws, nt, custom_phone=ph, send_real_email=bool(snd)
+                                    ),
+                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_website, sim_notes, sim_phone, sim_send_email],
                                     outputs=[sim_log, sim_json, sim_summary]
                                 )
                                 sim_btn.click(
@@ -7217,8 +7471,10 @@ def build_gradio_app():
                                     outputs=[sim_log, sim_json, sim_summary]
                                 )
                                 live_btn.click(
-                                    execute_n8n_workflow,
-                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes, session_state, sim_website],
+                                    lambda wf, pr, nm, co, em, rl, ind, bd, nt, st, ws, ph: execute_n8n_workflow(
+                                        wf, pr, nm, co, em, rl, ind, bd, nt, session_state=st, custom_website=ws, custom_phone=ph
+                                    ),
+                                    inputs=[sim_wf_choice, sim_preset, sim_name, sim_company, sim_email, sim_role, sim_industry, sim_budget, sim_notes, session_state, sim_website, sim_phone],
                                     outputs=[sim_log, sim_json, sim_summary]
                                 )
 
@@ -7227,26 +7483,29 @@ def build_gradio_app():
                                 def _render_connection_summary_html():
                                     status = get_n8n_live_health()
                                     connected = status.startswith("ONLINE")
+                                    target_n8n = get_public_n8n_url()
                                     return f"""
                                     <section class="connection-summary">
                                       <div>
-                                        <div class="connection-eyebrow">n8n instance</div>
+                                        <div class="connection-eyebrow">n8n runtime</div>
                                         <h2>Webhook connections</h2>
-                                        <p>Endpoint paths below are read from the checked-in workflow definitions.</p>
+                                        <p>Live endpoints resolved from <code>N8N_WEBHOOK_URL</code> / workflow exports.</p>
                                       </div>
                                       <div class="connection-state {'is-online' if connected else 'is-offline'}">
                                         <span class="connection-state-dot"></span>
-                                        {'Connected' if connected else 'Not detected'}
+                                        {escape(status)}
                                       </div>
-                                      <a href="http://localhost:5678" target="_blank" rel="noreferrer">Open n8n</a>
+                                      <a href="{escape(target_n8n)}" target="_blank" rel="noreferrer">Open n8n</a>
                                     </section>
                                     """
 
+                                n8n_base_url = get_public_n8n_url().rstrip("/")
                                 webhook_rows = []
                                 for workflow in N8N_WORKFLOWS:
                                     trigger = workflow["trigger"]
                                     if trigger.startswith("Webhook POST "):
                                         path = trigger.removeprefix("Webhook POST ")
+                                        full_wh = f"{n8n_base_url}/webhook{path}"
                                         webhook_rows.append(
                                             f"""<div class="webhook-row">
                                               <div class="webhook-workflow">
@@ -7254,8 +7513,8 @@ def build_gradio_app():
                                                 <strong>{escape(workflow['name'])}</strong>
                                               </div>
                                               <div class="webhook-endpoint">
-                                                <span class="webhook-mobile-label">Local endpoint</span>
-                                                <code>http://localhost:5678/webhook{escape(path)}</code>
+                                                <span class="webhook-mobile-label">Webhook URL</span>
+                                                <code>{escape(full_wh)}</code>
                                               </div>
                                               <div class="webhook-method">
                                                 <span class="webhook-mobile-label">Method</span>
@@ -8515,36 +8774,42 @@ def build_gradio_app():
                                 """
 
                         def _render_sqlite_wal_card() -> str:
+                            db_info = get_db_backend_info()
                             try:
-                                from tools.crm_database import get_connection, DB_PATH
                                 conn = get_connection()
-                                jmode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
-                                btimeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
-                                sync = conn.execute("PRAGMA synchronous;").fetchone()[0]
-                                fk = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
                                 cur = conn.cursor()
-                                leads_count = cur.execute("SELECT COUNT(*) FROM leads;").fetchone()[0]
+                                leads_count = cur.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+                                if db_info["is_postgres"]:
+                                    jmode, btimeout, sync, fk, db_size_kb = "MVCC (Postgres)", 10000, "FULL ACID", "ENFORCED", 0.0
+                                else:
+                                    from tools.crm_database import DB_PATH
+                                    jmode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+                                    btimeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+                                    sync = conn.execute("PRAGMA synchronous;").fetchone()[0]
+                                    fk = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
+                                    db_size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
+                                    db_size_kb = round(db_size / 1024, 1)
                                 conn.close()
-                                db_size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
-                                db_size_kb = round(db_size / 1024, 1)
                             except Exception:
-                                jmode, btimeout, sync, fk, leads_count, db_size_kb = "wal", 60000, 1, 1, 132, 176.0
+                                jmode, btimeout, sync, fk, leads_count, db_size_kb = "wal", 60000, 1, 1, 0, 0.0
 
                             sync_label = "NORMAL (1)" if str(sync) in ("1", "NORMAL") else str(sync)
-                            fk_label = "ENFORCED (ON)" if str(fk) in ("1", "ON") else "OFF"
+                            fk_label = "ENFORCED (ON)" if str(fk) in ("1", "ON", "ENFORCED") else "OFF"
+                            storage_label = db_info["target"] if db_info["is_postgres"] else f"{db_info['target']} ({db_size_kb} KB)"
+                            pill_label = "POSTGRES ACTIVE" if db_info["is_postgres"] else "WAL ACTIVE"
                             return f"""
                             <div style="background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 18px; margin-bottom: 14px; box-shadow: 0 2px 6px rgba(0,0,0,0.03);">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px;">
                                     <div>
-                                        <span style="font-size: 11px; font-weight: 800; color: #2563eb; text-transform: uppercase; letter-spacing: 0.05em;">Database Concurrency Sentinel</span>
-                                        <div style="font-weight: 800; color: #0f172a; font-size: 15px;">SQLite 3.46 WAL Persistence</div>
+                                        <span style="font-size: 11px; font-weight: 800; color: #2563eb; text-transform: uppercase; letter-spacing: 0.05em;">Database Persistence Sentinel</span>
+                                        <div style="font-weight: 800; color: #0f172a; font-size: 15px;">{escape(db_info['backend'])}</div>
                                     </div>
-                                    <span class="status-pill success"><span style="color:#10b981;margin-right:3px;">●</span>WAL ACTIVE</span>
+                                    <span class="status-pill success"><span style="color:#10b981;margin-right:3px;">●</span>{pill_label}</span>
                                 </div>
                                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; font-size: 12px;">
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
-                                        <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Journal Mode</div>
-                                        <strong style="color:#059669; font-size:13px; text-transform:uppercase;">{jmode} (Write-Ahead)</strong>
+                                        <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Concurrency Mode</div>
+                                        <strong style="color:#059669; font-size:13px; text-transform:uppercase;">{escape(str(jmode))}</strong>
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Lock Contention</div>
@@ -8556,19 +8821,19 @@ def build_gradio_app():
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Synchronous Mode</div>
-                                        <strong style="color:#0f172a; font-size:13px;">{sync_label}</strong>
+                                        <strong style="color:#0f172a; font-size:13px;">{escape(sync_label)}</strong>
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Active CRM Leads</div>
                                         <strong style="color:#2563eb; font-size:13px;">{leads_count:,} Leads Persisted</strong>
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
-                                        <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">File Storage</div>
-                                        <strong style="color:#0f172a; font-size:13px;">salesai.db ({db_size_kb} KB)</strong>
+                                        <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Target Storage</div>
+                                        <strong style="color:#0f172a; font-size:13px;">{escape(storage_label)}</strong>
                                     </div>
                                 </div>
                                 <div style="font-size: 11.5px; color: #475569; background:#f8fafc; border-radius:6px; padding:6px 10px;">
-                                    <span>Foreign Key Integrity: <strong>{fk_label}</strong> · Multi-threaded agent isolation guaranteed.</span>
+                                    <span>Foreign Key Integrity: <strong>{escape(fk_label)}</strong> · Multi-threaded agent isolation guaranteed.</span>
                                 </div>
                             </div>
                             """
@@ -8707,15 +8972,15 @@ def build_gradio_app():
                                 gr.Markdown("### ⚡ Custom N8N Webhook Endpoint Gateway")
                                 user_webhook_url = gr.Textbox(
                                     label="Target N8N Webhook Endpoint (WF-01 to WF-18)",
-                                    placeholder="http://localhost:5678/webhook/salesflow or cloud endpoint...",
-                                    value="http://localhost:5678/webhook/salesflow"
+                                    placeholder="https://your-n8n.app.n8n.cloud/webhook/salesflow or local endpoint...",
+                                    value=get_default_webhook_url()
                                 )
 
                                 gr.Markdown("**Quick Webhook Presets:**")
                                 with gr.Row():
-                                    btn_preset_local = gr.Button("🏠 Localhost (:5678)", size="sm", variant="secondary")
-                                    btn_preset_tunnel = gr.Button("🌐 Cloudflare / Ngrok", size="sm", variant="secondary")
-                                    btn_preset_internal = gr.Button("⚡ FastAPI Event Bus (:8000)", size="sm", variant="secondary")
+                                    btn_preset_local = gr.Button("🔄 Env Default Webhook", size="sm", variant="secondary")
+                                    btn_preset_tunnel = gr.Button("🌐 n8n Cloud Template", size="sm", variant="secondary")
+                                    btn_preset_internal = gr.Button("⚡ Internal API Webhook", size="sm", variant="secondary")
 
                                 with gr.Row():
                                     btn_save_settings = gr.Button("💾 Apply & Save to Isolated Session", variant="primary", scale=2)
@@ -8734,7 +8999,7 @@ def build_gradio_app():
                         def update_user_settings(key, webhook, model_choice, current_state):
                             st = dict(current_state or {})
                             st["api_key"] = (key or "").strip()
-                            st["webhook_url"] = (webhook or "http://localhost:5678/webhook/salesflow").strip()
+                            st["webhook_url"] = (webhook or get_default_webhook_url()).strip()
                             st["model"] = (model_choice or "gemini-2.5-flash").split()[0].strip()
 
                             shield_html = _render_rate_limit_card(st["api_key"], st["webhook_url"], st["model"])
@@ -8747,33 +9012,34 @@ def build_gradio_app():
                             return st, shield_html, diag_html
 
                         def clear_user_settings(current_state):
+                            default_wh = get_default_webhook_url()
                             st = {
                                 "api_key": "",
-                                "webhook_url": "http://localhost:5678/webhook/salesflow",
+                                "webhook_url": default_wh,
                                 "model": "gemini-2.5-flash"
                             }
                             shield_html = _render_rate_limit_card("", st["webhook_url"], "gemini-2.5-flash")
                             diag_html = _render_diagnostic_report("", st["webhook_url"], "gemini-2.5-flash")
-                            gr.Info("Session credentials purged. Restored to default demo sandbox.")
-                            return "", "http://localhost:5678/webhook/salesflow", "gemini-2.5-flash (Default / Recommended)", st, shield_html, diag_html
+                            gr.Info("Session credentials purged. Restored to default configuration.")
+                            return "", default_wh, "gemini-2.5-flash (Default / Recommended)", st, shield_html, diag_html
 
                         def refresh_infra():
-                            gr.Info("Probed live SQLite WAL mode and SMTP relay status.")
+                            gr.Info("Probed live database backend and email relay status.")
                             return _render_sqlite_wal_card(), _render_smtp_relay_card()
 
                         # Event Wirings
                         btn_preset_local.click(
-                            fn=lambda: "http://localhost:5678/webhook/salesflow",
+                            fn=get_default_webhook_url,
                             inputs=[],
                             outputs=[user_webhook_url]
                         )
                         btn_preset_tunnel.click(
-                            fn=lambda: "https://n8n-salesflow.loca.lt/webhook/salesflow",
+                            fn=lambda: "https://your-n8n.app.n8n.cloud/webhook/salesflow",
                             inputs=[],
                             outputs=[user_webhook_url]
                         )
                         btn_preset_internal.click(
-                            fn=lambda: "http://127.0.0.1:8000/api/v1/webhook/salesflow",
+                            fn=lambda: ((get_public_app_url() or "").rstrip("/") + "/webhook/n8n") if get_public_app_url() else "/webhook/n8n",
                             inputs=[],
                             outputs=[user_webhook_url]
                         )
@@ -8898,8 +9164,9 @@ def build_gradio_app():
 
         def handle_side_health_ping():
             import time
-            from tools.crm_database import get_connection
             t0 = time.time()
+            db_info = get_db_backend_info()
+            smtp_info = get_smtp_status()
             conn = get_connection()
             cur = conn.cursor()
             cur.execute("SELECT count(*) FROM leads")
@@ -8909,8 +9176,8 @@ def build_gradio_app():
             return f"""
             <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 10px;font-size:12px;color:#1d4ed8;margin-top:6px;">
                 <strong>[HEALTHY] 200 OK ({latency:.1f}ms)</strong><br>
-                Total Leads: <strong>{cnt} records</strong> in SQLite WAL<br>
-                <span style="font-size:11px;color:#2563eb;">Worker pool: 4 Async Uvicorn Threads</span>
+                Total Leads: <strong>{cnt} records</strong> in {escape(db_info['backend'])}<br>
+                <span style="font-size:11px;color:#2563eb;">Mail: {escape(smtp_info.get('transport', 'sandbox').upper())} · AI: {escape((os.getenv('AI_PROVIDER') or 'groq').upper())}</span>
             </div>
             """
 

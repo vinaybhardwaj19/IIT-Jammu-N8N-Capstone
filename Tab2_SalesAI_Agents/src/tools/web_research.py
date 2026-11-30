@@ -6,13 +6,14 @@ Uses public APIs (DuckDuckGo Instant Answer, Wikipedia, Hunter.io concepts)
 and web scraping (requests + basic parsing) — no paid API keys needed.
 """
 
+import os
 import re
 import json
 import time
 import socket
 import ipaddress
 import requests
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 from urllib.parse import quote_plus, urlparse, urljoin
 
 
@@ -390,15 +391,265 @@ def _build_enrichment_summary(enrichment: Dict, industry: str = "") -> Dict:
 
 
 _DISPOSABLE_OR_TEST_DOMAINS = {
+    # RFC / Test / Local placeholders
     "example.com", "example.org", "example.net", "example.test",
-    "test.com", "invalid", "localhost", "mailinator.com",
-    "guerrillamail.com", "tempmail.com", "10minutemail.com", "yopmail.com",
+    "test.com", "test.org", "test.net", "invalid", "localhost",
+    "fake.com", "fakeemail.com", "fakeemail.xyz", "nowhere.com", "dummy.com",
+    "placeholder.com", "sample.com", "notreal.com", "noemail.com", "none.com",
+    # Major temporary / burner / disposable email providers (200+ list)
+    "mailinator.com", "mailinator.net", "mailinator.org", "mailinator2.com",
+    "guerrillamail.com", "guerrillamail.net", "guerrillamail.org", "guerrillamail.biz",
+    "guerrillamail.de", "guerrillamailblock.com", "sharklasers.com", "grr.la",
+    "pokemail.net", "spam4.me", "tempmail.com", "temp-mail.org", "temp-mail.io",
+    "temp-mail.de", "tempmailo.com", "tempmailaddress.com", "tempmailer.com",
+    "10minutemail.com", "10minutemail.net", "10minutemail.org", "10minmail.com",
+    "20minutemail.com", "yopmail.com", "yopmail.fr", "yopmail.net", "cool.fr.nf",
+    "jetable.fr.nf", "nospam.ze.tc", "nomail.xl.cx", "mega.zik.dj", "speed.1s.fr",
+    "courriel.fr.nf", "moncourrier.fr.nf", "monemail.fr.nf", "monmail.fr.nf",
+    "throwawaymail.com", "throwaway.email", "trashmail.com", "trashmail.net",
+    "trashmail.org", "trashmail.de", "trash-mail.com", "trashemail.de",
+    "getnada.com", "nada.email", "dispostable.com", "mintemail.com",
+    "fakeinbox.com", "maildrop.cc", "mailnesia.com", "mailcatch.com",
+    "mytemp.email", "mohmal.com", "emailondeck.com", "burnermail.io",
+    "harakirimail.com", "spamgourmet.com", "spamex.com", "spamfree24.org",
+    "spamhole.com", "spambox.us", "spamavert.com", "spamcon.org", "spamcowboy.com",
+    "discard.email", "discardmail.com", "discardmail.de", "spambog.com",
+    "spambog.de", "spambog.ru", "inboxkitten.com", "moakt.com", "moakt.ws",
+    "anonbox.net", "anonymbox.com", "antispam.de", "binkmail.com", "bobmail.info",
+    "bofthew.com", "brefmail.com", "bsnow.net", "bugmenot.com", "bumpymail.com",
+    "chogmail.com", "clrmail.com", "cmail.net", "cmail.org", "consumerriot.com",
+    "coolandwacky.us", "crapmail.org", "crazymailing.com", "cubiclink.com",
+    "curryworld.de", "cust.in", "dacoolest.com", "dandikmail.com", "dayrep.com",
+    "deadaddress.com", "deadspam.com", "despam.it", "despammed.com", "devnullmail.com",
+    "dfgh.net", "digitalsanctuary.com", "dodgit.com", "dodgit.org", "donemail.ru",
+    "dontreg.com", "dontsendmespam.de", "drdrb.net", "dump-email.info", "dumpandjunk.com",
+    "dumpmail.de", "dumpyemail.com", "e4ward.com", "easytrashmail.com", "einrot.com",
+    "email60.com", "emaildienst.de", "emailgo.de", "emailias.com", "emailinfive.com",
+    "emailmiser.com", "emailsensei.com", "emailtemporario.com.br", "emailto.de",
+    "emailwarden.com", "emailx.at.hm", "emailxfer.com", "emz.net", "enterto.com",
+    "ephemail.net", "etranquil.com", "etranquil.net", "etranquil.org", "explodemail.com",
+    "fastacura.com", "fastchevy.com", "fastchrysler.com", "fastkawasaki.com",
+    "fastmazda.com", "fastmitsubishi.com", "fastnissan.com", "fastsubaru.com",
+    "fastsuzuki.com", "fasttoyota.com", "fastyamaha.com", "filzmail.com",
+    "fixmail.tk", "fizmail.com", "fleckens.hu", "fr33mail.info", "frapmail.com",
+    "front14.org", "fux0ringduh.com", "garliclife.com", "get1mail.com",
+    "get2mail.fr", "getairmail.com", "getonemail.com", "getonemail.net",
+    "ghosttexter.de", "girlsundertheinfluence.com", "gishpuppy.com", "goemailgo.com",
+    "gotmail.com", "gotmail.net", "gotmail.org", "gotti.otherinbox.com",
+    "great-host.in", "greensloth.com", "gsrv.co.uk", "h8s.org", "haltospam.com",
+    "hatespam.org", "herp.in", "hidemail.de", "hidzz.com", "hmamail.com",
+    "hochsitze.com", "hotpop.com", "hulapla.de", "ieatspam.eu", "ieatspam.info",
+    "ihateyoualot.info", "iheartspam.org", "imails.info", "inbax.tk", "inbox.si",
+    "inboxalias.com", "inboxclean.com", "inboxclean.org", "incognitomail.com",
+    "incognitomail.net", "incognitomail.org", "insorg-mail.info", "instant-mail.de",
+    "ipoo.org", "irish2me.com", "iwi.net", "jetable.com", "jetable.net",
+    "jetable.org", "jnxjn.com", "junk1e.com", "kasmail.com", "kaspop.com",
+    "keepmymail.com", "killmail.com", "killmail.net", "kir.ch.tc", "klassmaster.com",
+    "klassmaster.net", "klzlk.com", "kulturbetrieb.info", "kurzepost.de",
+    "lifebyfood.com", "link2mail.net", "litedrop.com", "lol.ovpn.to", "lookugly.com",
+    "lopl.co.cc", "lortemail.dk", "lr78.com", "maboard.com", "mail-filter.com",
+    "mail-temporaire.fr", "mail.by", "mail.mezimages.net", "mail2rss.org",
+    "mail333.com", "mail4trash.com", "mailbidon.com", "mailblocks.com",
+    "mailde.de", "mailde.info", "maildx.com", "maileater.com", "mailexpire.com",
+    "mailfa.tk", "mailforspam.com", "mailfreeonline.com", "mailin8r.com",
+    "mailinater.com", "mailincubator.com", "mailismagic.com", "mailme.ir",
+    "mailme.lv", "mailmetrash.com", "mailmoat.com", "mailnator.com", "mailnull.com",
+    "mailorg.org", "mailpick.biz", "mailrock.biz", "mailscrap.com", "mailshell.com",
+    "mailsiphon.com", "mailslite.com", "mailtemp.info", "mailtothis.com",
+    "mailzilla.com", "mailzilla.org", "makemetheking.com", "manybrain.com",
+    "mbx.cc", "mega.zik.dj", "meinspamschutz.de", "meltmail.com", "messagebeamer.de",
+    "mierdamail.com", "migumail.com", "moburl.com", "moncourrier.fr.nf",
+    "mt2009.com", "mx0.wwwnew.eu", "mycleaninbox.net", "mypartyclip.de",
+    "myphantomemail.com", "myspaceinc.com", "myspaceinc.net", "myspaceinc.org",
+    "myspacepimpedup.com", "myspamless.com", "mytrashmail.com", "neomailbox.com",
+    "nepwk.com", "nervmich.net", "nervtmich.net", "netmails.com", "netmails.net",
+    "netzidiot.de", "neverbox.com", "nice-4u.com", "nincsmail.com", "nnh.com",
+    "no-spam.ws", "nobulk.com", "noclickemail.com", "nogmailspam.info",
+    "nomail.pw", "nomail2me.com", "nomorespamemails.com", "nospam4.us",
+    "nospamfor.us", "nospamthanks.info", "notmailinator.com", "nowmymail.com",
+    "nurfuerspam.de", "nus.edu.sg", "nwldx.com", "objectmail.com", "obobbo.com",
+    "oneoffemail.com", "onewaymail.com", "online.ms", "oopi.org", "ordinaryamerican.net",
+    "otherinbox.com", "ourklips.com", "outlawspam.com", "ovpn.to", "owlpic.com",
+    "pancakemail.com", "pimpedupmyspace.com", "pjjkp.com", "plexolan.de",
+    "politikerclub.de", "poofy.org", "pookmail.com", "privacy.net", "proxymail.eu",
+    "prtnx.com", "punkass.com", "putthisinyourspamdatabase.com", "qq.com",
+    "quickinbox.com", "rcpt.at", "recode.me", "recursor.net", "regbypass.com",
+    "regbypass.comsafe-mail.net", "rejectmail.com", "rklips.com", "rmqkr.net",
+    "rppkn.com", "rtrtr.com", "s0ny.net", "safe-mail.net", "safersignup.de",
+    "safetymail.info", "safetypost.de", "sandelf.de", "saynotospams.com",
+    "selfdestructingmail.com", "sendspamhere.com", "shiftmail.com", "shitmail.me",
+    "shortmail.net", "sibmail.com", "skeefmail.com", "slaskpost.se", "slopsbox.com",
+    "smellfear.com", "snakemail.com", "sneakemail.com", "snkmail.com", "sofimail.com",
+    "sofort-mail.de", "sogetthis.com", "soodonims.com", "spam.la", "spam.su",
+    "spamail.de", "spambob.com", "spambob.net", "spambob.org", "spambog.com",
+    "spambooger.com", "spamcannon.com", "spamcannon.net", "spamcero.com",
+    "spamcon.org", "spamcorptastic.com", "spamday.com", "spamex.com", "spamfree24.com",
+    "spamfree24.de", "spamfree24.eu", "spamfree24.info", "spamfree24.net",
+    "spamgourmet.net", "spamgourmet.org", "spamherelots.com", "spamhereplease.com",
+    "spamify.com", "spaminator.de", "spamkill.info", "spaml.com", "spaml.de",
+    "spammotel.com", "spamobox.com", "spamoff.de", "spamslicer.com", "spamspot.com",
+    "spamthis.co.uk", "spamthisplease.com", "spamtrail.com", "speed.1s.fr",
+    "supergreatmail.com", "supermailer.jp", "suremail.info", "teewars.org",
+    "teleworm.com", "teleworm.us", "tempalias.com", "tempe-mail.com",
+    "tempemail.biz", "tempemail.com", "tempemail.net", "tempinbox.co.uk",
+    "tempinbox.com", "tempmail.eu", "tempmail.it", "tempmail2.com",
+    "tempmaildemo.com", "tempmailer.de", "tempomail.fr", "temporarily.de",
+    "temporarioemail.com.br", "temporaryemail.net", "temporaryforwarding.com",
+    "temporaryinbox.com", "thankyou2010.com", "thisisnotmyrealemail.com",
+    "throwawayemailaddress.com", "tilien.com", "tmailinator.com", "tradermail.info",
+    "trash-amil.com", "trash-mail.at", "trash-mail.de", "trash2009.com",
+    "trashemail.de", "trashmail.at", "trashmail.me", "trashymail.com",
+    "trillianpro.com", "turual.com", "twinmail.de", "tyldd.com", "uggsrock.com",
+    "upliftnow.com", "uplipht.com", "venompen.com", "veryrealemail.com",
+    "vidchart.com", "viditag.com", "viewcastmedia.com", "viewcastmedia.net",
+    "viewcastmedia.org", "webm4il.info", "wegwerfadresse.de", "wegwerfemail.de",
+    "wegwerfmail.de", "wegwerfmail.net", "wegwerfmail.org", "wetrainbayarea.com",
+    "wetrainbayarea.org", "wh4f.org", "whyspam.me", "willselfdestruct.com",
+    "winemaven.info", "wronghead.com", "wuzup.net", "wuzupmail.net", "www.e4ward.com",
+    "www.mailinator.com", "wwwnew.eu", "xagloo.com", "xemaps.com", "xents.com",
+    "xmaily.com", "xoxy.net", "yep.it", "yogamaven.com", "yuurok.com",
+    "zehnminutenmail.de", "zippymail.info", "zoaxe.com", "zoemail.org",
+    "guerrillamail.info", "mail-temp.com", "tmpmail.org", "tmpmail.net",
+    "mohmal.im", "emailfake.com", "generator.email", "fakemail.net",
 }
 _FREE_WEBMAIL_DOMAINS = {
-    "gmail.com", "googlemail.com", "yahoo.com", "outlook.com",
-    "hotmail.com", "live.com", "icloud.com", "me.com",
-    "proton.me", "protonmail.com", "aol.com",
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "yahoo.co.uk",
+    "outlook.com", "hotmail.com", "live.com", "msn.com", "icloud.com", "me.com",
+    "mac.com", "proton.me", "protonmail.com", "pm.me", "aol.com", "zoho.com",
+    "gmx.com", "gmx.net", "yandex.com", "yandex.ru", "rediffmail.com",
 }
+
+
+def verify_email_abstract_api(email: str) -> Dict[str, Any]:
+    """Verify email deliverability & disposable score via Abstract API when ABSTRACT_API_KEY is configured."""
+    api_key = (os.getenv("ABSTRACT_EMAIL_API_KEY") or os.getenv("ABSTRACT_API_KEY") or "").strip()
+    if not api_key:
+        return {"configured": False, "deliverability": "NOT_CONFIGURED"}
+    try:
+        resp = requests.get(
+            "https://emailvalidation.abstractapi.com/v1/",
+            params={"api_key": api_key, "email": email},
+            timeout=5,
+        )
+        if resp.status_code != 200:
+            return {"configured": True, "deliverability": "API_ERROR", "status_code": resp.status_code}
+        data = resp.json()
+        return {
+            "configured": True,
+            "deliverability": str(data.get("deliverability") or "UNKNOWN").upper(),
+            "is_valid_format": bool((data.get("is_valid_format") or {}).get("value", True)),
+            "is_disposable_email": bool((data.get("is_disposable_email") or {}).get("value", False)),
+            "is_mx_found": bool((data.get("is_mx_found") or {}).get("value", False)),
+            "is_smtp_valid": bool((data.get("is_smtp_valid") or {}).get("value", False)),
+            "quality_score": data.get("quality_score"),
+        }
+    except Exception as exc:
+        return {"configured": True, "deliverability": "API_UNREACHABLE", "error": str(exc)[:120]}
+
+
+def verify_phone_number(phone: str = "") -> Dict[str, Any]:
+    """Validate phone number syntax, detect fake/test sequences, and query Abstract Phone API if configured."""
+    raw = (phone or "").strip()
+    if not raw:
+        return {
+            "provided": False,
+            "valid": None,
+            "e164": "",
+            "country": "",
+            "carrier": "",
+            "method": "not_provided",
+            "warning": "",
+        }
+
+    digits = re.sub(r"\D", "", raw)
+    # Reject obvious fake/synthetic sequences immediately
+    is_fake_pattern = (
+        len(digits) < 7
+        or len(digits) > 15
+        or len(set(digits)) <= 2
+        or digits in ("1234567890", "0123456789", "9876543210", "123456789", "1234567")
+        or bool(re.search(r"(?:^|\D)555[-.\s]?01\d{2}$", raw))
+    )
+    if is_fake_pattern:
+        return {
+            "provided": True,
+            "valid": False,
+            "e164": "",
+            "country": "",
+            "carrier": "",
+            "method": "pattern_guard",
+            "warning": f"Phone '{raw}' looks fake, incomplete, or reserved test digits.",
+        }
+
+    # Optional phonenumbers library check (international E.164 structural accuracy)
+    parsed_e164 = f"+{digits}" if raw.startswith("+") else digits
+    parsed_country = ""
+    structural_ok = bool(re.fullmatch(r"\+?[\d\s().-]{7,22}", raw))
+    try:
+        import phonenumbers  # type: ignore
+        from phonenumbers import geocoder, carrier as pn_carrier  # type: ignore
+        region = None if raw.startswith("+") else "US"
+        num_obj = phonenumbers.parse(raw, region)
+        structural_ok = phonenumbers.is_possible_number(num_obj) and phonenumbers.is_valid_number(num_obj)
+        if structural_ok:
+            parsed_e164 = phonenumbers.format_number(num_obj, phonenumbers.PhoneNumberFormat.E164)
+            parsed_country = geocoder.description_for_number(num_obj, "en") or ""
+            pn_carr = pn_carrier.name_for_number(num_obj, "en") or ""
+        else:
+            pn_carr = ""
+    except ImportError:
+        pn_carr = ""
+    except Exception:
+        structural_ok = False
+        pn_carr = ""
+
+    if not structural_ok:
+        return {
+            "provided": True,
+            "valid": False,
+            "e164": parsed_e164,
+            "country": parsed_country,
+            "carrier": pn_carr,
+            "method": "structural_validation",
+            "warning": f"Phone '{raw}' failed international number structure validation.",
+        }
+
+    # Optional Abstract Phone Validation API check
+    api_key = (os.getenv("ABSTRACT_PHONE_API_KEY") or os.getenv("ABSTRACT_API_KEY") or "").strip()
+    if api_key:
+        try:
+            resp = requests.get(
+                "https://phonevalidation.abstractapi.com/v1/",
+                params={"api_key": api_key, "phone": parsed_e164},
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                pdata = resp.json()
+                is_valid_api = bool(pdata.get("valid", False))
+                country_info = pdata.get("country") or {}
+                country_name = country_info.get("name") if isinstance(country_info, dict) else str(country_info)
+                return {
+                    "provided": True,
+                    "valid": is_valid_api,
+                    "e164": (pdata.get("format") or {}).get("international", parsed_e164),
+                    "country": country_name or parsed_country,
+                    "carrier": pdata.get("carrier") or pn_carr or "",
+                    "line_type": pdata.get("type") or "",
+                    "method": "abstract_phone_api",
+                    "warning": "" if is_valid_api else f"Abstract Phone API rejected '{raw}' as invalid/disconnected.",
+                }
+        except Exception:
+            pass
+
+    return {
+        "provided": True,
+        "valid": True,
+        "e164": parsed_e164,
+        "country": parsed_country,
+        "carrier": pn_carr,
+        "method": "phonenumbers_e164",
+        "warning": "",
+    }
 
 
 def _lookup_mx_doh(domain: str) -> List[str]:
@@ -424,47 +675,79 @@ def _lookup_mx_doh(domain: str) -> List[str]:
         return []
 
 
-def verify_email_and_domain(email: str, website: str = "") -> Dict:
-    """Verify email syntax, disposable/freemail status, live DNS + MX records, and company website."""
+def verify_email_and_domain(email: str, website: str = "", phone: str = "") -> Dict:
+    """Verify email syntax, 200+ disposable/freemail list, Abstract API, live DNS + MX records, phone, and website."""
+    from concurrent.futures import ThreadPoolExecutor
+
     clean_email = (email or "").strip()
-    syntax_valid = bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", clean_email))
+    syntax_valid = bool(re.fullmatch(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", clean_email))
     domain = clean_email.rsplit("@", 1)[-1].lower() if "@" in clean_email else ""
     warnings: List[str] = []
 
     is_disposable_or_test = (
         not domain
         or domain in _DISPOSABLE_OR_TEST_DOMAINS
-        or domain.endswith((".test", ".invalid", ".local", ".localhost"))
+        or domain.endswith((".test", ".invalid", ".local", ".localhost", ".example"))
     )
     if not syntax_valid:
         warnings.append("Invalid email syntax.")
     if is_disposable_or_test and domain:
-        warnings.append(f"Domain '{domain}' is a placeholder or disposable domain.")
+        warnings.append(f"Domain '{domain}' is a disposable, placeholder, or test domain.")
 
     is_freemail = domain in _FREE_WEBMAIL_DOMAINS
     if is_freemail:
         warnings.append(f"Email uses free webmail ({domain}) instead of a corporate domain.")
 
-    dns_a_valid = False
-    mx_hosts: List[str] = []
-    if syntax_valid and domain and not is_disposable_or_test:
-        try:
-            socket.getaddrinfo(domain, None)
-            dns_a_valid = True
-        except Exception:
-            dns_a_valid = False
-        mx_hosts = _lookup_mx_doh(domain)
-        if not mx_hosts and not dns_a_valid:
-            warnings.append(f"Domain '{domain}' failed DNS & MX lookup (domain may not exist).")
-        elif not mx_hosts:
-            warnings.append(f"No MX mail server records found for '{domain}'.")
-
-    # Determine website to verify
     target_website = (website or "").strip()
     if not target_website and domain and not is_freemail and not is_disposable_or_test:
         target_website = f"https://{domain}"
 
-    website_data = check_website_live(target_website) if target_website else {"live": False, "url": ""}
+    dns_a_valid = False
+    mx_hosts: List[str] = []
+    abstract_email: Dict[str, Any] = {"configured": False, "deliverability": "SKIPPED"}
+    phone_check: Dict[str, Any] = {"provided": False, "valid": None}
+    website_data: Dict[str, Any] = {"live": False, "url": ""}
+
+    def _check_dns_a() -> bool:
+        try:
+            socket.getaddrinfo(domain, None)
+            return True
+        except Exception:
+            return False
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        fut_dns = pool.submit(_check_dns_a) if (syntax_valid and domain and not is_disposable_or_test) else None
+        fut_mx = pool.submit(_lookup_mx_doh, domain) if (syntax_valid and domain and not is_disposable_or_test) else None
+        fut_abs = pool.submit(verify_email_abstract_api, clean_email) if (syntax_valid and not is_disposable_or_test) else None
+        fut_phone = pool.submit(verify_phone_number, phone)
+        fut_site = pool.submit(check_website_live, target_website) if target_website else None
+
+        if fut_dns:
+            dns_a_valid = fut_dns.result()
+        if fut_mx:
+            mx_hosts = fut_mx.result()
+        if fut_abs:
+            abstract_email = fut_abs.result()
+        phone_check = fut_phone.result()
+        if fut_site:
+            website_data = fut_site.result()
+
+    if syntax_valid and domain and not is_disposable_or_test:
+        if not mx_hosts and not dns_a_valid:
+            warnings.append(f"Domain '{domain}' failed DNS & MX lookup (domain does not exist).")
+        elif not mx_hosts:
+            warnings.append(f"No MX mail server records found for '{domain}'.")
+
+    if abstract_email.get("configured"):
+        if abstract_email.get("is_disposable_email"):
+            is_disposable_or_test = True
+            warnings.append(f"Abstract API flagged '{clean_email}' as disposable.")
+        if abstract_email.get("deliverability") == "UNDELIVERABLE":
+            warnings.append(f"Abstract API confirmed '{clean_email}' is UNDELIVERABLE.")
+
+    if phone_check.get("provided") and phone_check.get("valid") is False:
+        warnings.append(phone_check.get("warning") or "Phone number failed validation.")
+
     if target_website and not website_data.get("live"):
         warnings.append(f"Website check failed for '{target_website}': {website_data.get('error', 'unreachable')}.")
 
@@ -477,6 +760,8 @@ def verify_email_and_domain(email: str, website: str = "") -> Dict:
         "dns_a_valid": dns_a_valid,
         "mx_records_found": len(mx_hosts) > 0,
         "mx_hosts": mx_hosts,
+        "abstract_email": abstract_email,
+        "phone_check": phone_check,
         "website_checked": target_website,
         "website_data": website_data,
         "warnings": warnings,
@@ -489,9 +774,10 @@ def verify_real_lead(
     email: str,
     website: str = "",
     industry: str = "",
+    phone: str = "",
 ) -> Dict:
-    """Perform real live lead verification (DNS/MX + website + Wikipedia + DuckDuckGo + News)."""
-    email_check = verify_email_and_domain(email, website=website)
+    """Perform strict multi-layer live lead verification (Email 4-layer + Abstract API + Phone + DNS/MX + Website + Web Intel)."""
+    email_check = verify_email_and_domain(email, website=website, phone=phone)
     resolved_site = email_check.get("website_checked") or website or ""
     enrichment = enrich_lead(
         company_name=(company or "").strip(),
@@ -508,9 +794,14 @@ def verify_real_lead(
     ddg_found = bool(enrichment.get("company_web_info", {}).get("found"))
     news_count = len(enrichment.get("recent_news", []) or [])
     is_bad_domain = bool(email_check.get("is_disposable_or_test"))
+    abs_email = email_check.get("abstract_email") or {}
+    abs_undeliverable = abs_email.get("configured") and abs_email.get("deliverability") == "UNDELIVERABLE"
+    phone_check = email_check.get("phone_check") or {"provided": False, "valid": None}
+    phone_failed = bool(phone_check.get("provided") and phone_check.get("valid") is False)
+    phone_ok = bool(phone_check.get("provided") and phone_check.get("valid") is True)
 
     score = 0
-    if email_check["email_syntax_valid"] and not is_bad_domain:
+    if email_check["email_syntax_valid"] and not is_bad_domain and not abs_undeliverable:
         score += 15
     if mx_ok:
         score += 25
@@ -526,18 +817,41 @@ def verify_real_lead(
         score += 10
     if not email_check["is_freemail"] and not is_bad_domain and mx_ok:
         score += 10
+    if phone_ok:
+        score += 15
 
-    if not email_check["email_syntax_valid"] or is_bad_domain or (not mx_ok and not dns_ok):
+    final_score = min(100, score)
+
+    if (
+        not email_check["email_syntax_valid"]
+        or is_bad_domain
+        or abs_undeliverable
+        or (not mx_ok and not dns_ok)
+        or phone_failed
+    ):
         verified_status = "UNVERIFIED_OR_FAKE"
+    elif email_check["is_freemail"] and not website_live and not phone_ok:
+        verified_status = "VERIFIED_FREEMAIL" if final_score >= 40 else "UNVERIFIED_OR_FAKE"
     elif email_check["is_freemail"]:
         verified_status = "VERIFIED_FREEMAIL"
     else:
-        verified_status = "VERIFIED_CORPORATE"
+        verified_status = "VERIFIED_CORPORATE" if final_score >= 60 or (mx_ok and website_live) else "UNVERIFIED_OR_FAKE"
+
+    is_real = verified_status in ("VERIFIED_CORPORATE", "VERIFIED_FREEMAIL")
+    checks_breakdown = [
+        {"check": "Email Syntax & Blocklist", "passed": bool(email_check["email_syntax_valid"] and not is_bad_domain)},
+        {"check": "DNS MX / A Record", "passed": bool(mx_ok or dns_ok)},
+        {"check": "Live Company Website", "passed": website_live},
+        {"check": "Abstract Email API", "passed": (not abs_undeliverable) if abs_email.get("configured") else None},
+        {"check": "Phone Number Validation", "passed": phone_check.get("valid")},
+        {"check": "Web / Wikipedia Footprint", "passed": bool(wiki_found or ddg_found or news_count > 0)},
+    ]
 
     return {
         "verified_status": verified_status,
-        "is_real_lead": verified_status in ("VERIFIED_CORPORATE", "VERIFIED_FREEMAIL"),
-        "verification_score": min(100, score),
+        "is_real_lead": is_real,
+        "http_code": 200 if is_real else 422,
+        "verification_score": final_score,
         "email_syntax_valid": email_check["email_syntax_valid"],
         "domain": email_check["domain"],
         "is_disposable_or_test": is_bad_domain,
@@ -545,6 +859,11 @@ def verify_real_lead(
         "dns_a_valid": dns_ok,
         "mx_records_found": mx_ok,
         "mx_hosts": email_check["mx_hosts"],
+        "abstract_email": abs_email,
+        "phone": phone_check.get("e164") or (phone or "").strip(),
+        "phone_valid": phone_check.get("valid"),
+        "phone_country": phone_check.get("country", ""),
+        "phone_carrier": phone_check.get("carrier", ""),
         "website_checked": resolved_site,
         "website_live": website_live,
         "website_title": email_check.get("website_data", {}).get("title", ""),
@@ -553,6 +872,7 @@ def verify_real_lead(
         "wikipedia_url": enrichment.get("wikipedia_summary", {}).get("url", ""),
         "news_count": news_count,
         "data_sources": enrichment.get("data_sources", []),
+        "checks_breakdown": checks_breakdown,
         "warnings": email_check["warnings"],
         "enrichment": enrichment,
     }

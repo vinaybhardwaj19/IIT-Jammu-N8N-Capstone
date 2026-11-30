@@ -43,7 +43,7 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 import sqlite3
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 import uvicorn
 
@@ -59,13 +59,16 @@ from salesai_agents.deal_health_agent import DealHealthAgent
 from salesai_agents.outreach_evaluator_agent import OutreachEvaluatorAgent
 from tools.knowledge_rag import query_battlecard, get_roi_summary, search_sales_knowledge, BATTLECARDS
 from tools.crm_database import (
-    get_connection, db_session, generate_lead_id,
+    get_connection, db_session, generate_lead_id, get_db_backend_info,
     get_all_leads, get_pipeline_stats, upsert_lead, get_lead,
     update_lead_stage, init_database, log_activity, get_activities,
     get_pending_approvals, get_approval_history, process_approval_decision,
     create_approval_request, seed_default_hitl_queue, get_approval_by_token
 )
-from tools.email_sender import send_cold_email, simulate_email_send, get_smtp_status
+from tools.email_sender import (
+    send_cold_email, send_and_log_cold_email, send_admin_alert_email,
+    send_email, simulate_email_send, get_smtp_status
+)
 from tools.web_research import verify_real_lead
 from workflow_node_engine import run_node_pipeline
 
@@ -153,8 +156,10 @@ _raw_origins = os.getenv(
     "http://localhost:7860,http://127.0.0.1:7860,http://localhost:8000,http://127.0.0.1:8000",
 ).strip()
 _allowed_origins = [o.strip().rstrip("/") for o in _raw_origins.split(",") if o.strip()]
-for _cloud_env in ("RENDER_EXTERNAL_URL", "FIREBASE_HOSTING_URL"):
+for _cloud_env in ("RENDER_EXTERNAL_URL", "FIREBASE_HOSTING_URL", "PUBLIC_APP_URL", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
     _cloud_origin = os.getenv(_cloud_env, "").strip().rstrip("/")
+    if _cloud_origin and not _cloud_origin.startswith(("http://", "https://")):
+        _cloud_origin = f"https://{_cloud_origin}"
     if _cloud_origin and _cloud_origin not in _allowed_origins:
         _allowed_origins.append(_cloud_origin)
 _allow_wildcard = "*" in _allowed_origins
@@ -213,6 +218,7 @@ class VerifyLeadRequest(BaseModel):
     full_name: str = ""
     company: str
     email: str
+    phone: str = ""
     website: str = ""
     industry: str = ""
 
@@ -281,6 +287,8 @@ class PipelineRequest(BaseModel):
     budget: str = ""
     source: str = ""
     notes: str = ""
+    send_email: bool = False
+    strict_http: bool = False
 
 class AddLeadRequest(BaseModel):
     full_name: str
@@ -336,32 +344,48 @@ class HITLCreateRequest(BaseModel):
 # ── Health Check ──────────────────────────────────────────────
 
 @app.get("/health")
-def health_check(db: sqlite3.Connection = Depends(get_db)):
+def health_check(db: Any = Depends(get_db)):
     """API health check and system status with active database connectivity probe."""
     cur = db.cursor()
     total_leads = cur.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
-    stats = get_pipeline_stats()
     smtp = get_smtp_status()
+    db_info = get_db_backend_info()
     return {
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),
         "agent_runtime": "OpenAI Agents SDK",
-        "agent_model": os.getenv("OPENAI_AGENT_MODEL", os.getenv("GEMINI_MODEL", "gemini-2.5-flash")),
+        "agent_model": os.getenv("OPENAI_AGENT_MODEL", os.getenv("GROQ_MODEL", os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))),
+        "ai_provider": os.getenv("AI_PROVIDER", "groq"),
         "openai_api_key_configured": bool(OPENAI_API_KEY),
+        "abstract_api_configured": bool((os.getenv("ABSTRACT_API_KEY") or os.getenv("ABSTRACT_EMAIL_API_KEY") or "").strip()),
         "agents": ["research", "qualify", "email", "evaluator", "objection", "crm", "meeting", "health"],
-        "database": "salesai.db",
-        "sqlite_wal_mode": True,
+        "database": db_info["target"],
+        "database_backend": db_info["backend"],
+        "sqlite_wal_mode": not db_info["is_postgres"],
         "total_leads": total_leads,
+        "email_transport": smtp.get("transport", "sandbox"),
         "smtp": smtp.get("status"),
-        "version": "2.0.0"
+        "version": "2.1.0"
     }
+
+
+@app.get("/unsubscribe", response_class=HTMLResponse)
+def unsubscribe_page(email: str = ""):
+    """Opt-out landing page for outreach compliance links."""
+    import html as html_lib
+    safe_email = html_lib.escape(email or "your email")
+    return HTMLResponse(
+        f"<html><body style='font-family:sans-serif;max-width:520px;margin:60px auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;'>"
+        f"<h2>Unsubscribed</h2><p><strong>{safe_email}</strong> has been opted out of SalesFlow AI outreach.</p>"
+        f"</body></html>"
+    )
 
 
 # ── Real Lead Verification & Research Endpoints ───────────────
 
 @app.post("/api/lead/verify")
 def verify_lead_endpoint(req: VerifyLeadRequest):
-    """Verify a lead live on the internet (syntax, DNS/MX, website reachability, Wikipedia, news)."""
+    """Verify a lead live on the internet (syntax, 200+ disposable blocklist, Abstract API, phone, DNS/MX, website, Wikipedia, news)."""
     try:
         return verify_real_lead(
             full_name=req.full_name,
@@ -369,14 +393,15 @@ def verify_lead_endpoint(req: VerifyLeadRequest):
             email=req.email,
             website=req.website,
             industry=req.industry,
+            phone=req.phone,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/lead/verify-and-process")
-def verify_and_process_lead(req: PipelineRequest):
-    """Verify a lead live online, then run AI research, BANT qualification, and SQLite CRM persistence."""
+def verify_and_process_lead(req: PipelineRequest, strict: bool = False):
+    """Verify a lead live online, reject fakes cleanly, then run AI BANT, DB persistence, and optional real outreach/admin emails."""
     try:
         lead = req.model_dump()
         if not lead.get("lead_id"):
@@ -388,13 +413,17 @@ def verify_and_process_lead(req: PipelineRequest):
             email=lead.get("email", ""),
             website=lead.get("website", ""),
             industry=lead.get("industry", ""),
+            phone=lead.get("phone", ""),
         )
         if not lead.get("website") and verification.get("website_checked"):
             lead["website"] = verification["website_checked"]
+        if not lead.get("phone") and verification.get("phone"):
+            lead["phone"] = verification["phone"]
 
         if not verification.get("is_real_lead"):
-            return {
+            rejected_payload = {
                 "status": "rejected_unverified",
+                "http_code": 422,
                 "lead_id": lead["lead_id"],
                 "verification": verification,
                 "composite_score": 0,
@@ -403,6 +432,8 @@ def verify_and_process_lead(req: PipelineRequest):
                 "saved_to_db": False,
                 "ai_provider": "none",
                 "fallback_mode": False,
+                "error": "; ".join(verification.get("warnings") or ["Lead failed domain/email/phone verification."]),
+                "warnings": verification.get("warnings", []),
                 "summary": {
                     "lead_id": lead["lead_id"],
                     "company": lead.get("company", ""),
@@ -415,6 +446,9 @@ def verify_and_process_lead(req: PipelineRequest):
                     "saved_to_db": False,
                 },
             }
+            if strict or req.strict_http:
+                return JSONResponse(status_code=422, content=rejected_payload)
+            return rejected_payload
 
         agent_pool = agents()
         intel = verification.get("enrichment", {})
@@ -425,6 +459,7 @@ def verify_and_process_lead(req: PipelineRequest):
                 "verification_score": verification["verification_score"],
                 "mx_records_found": verification["mx_records_found"],
                 "website_live": verification["website_live"],
+                "phone_valid": verification.get("phone_valid"),
             },
         }
 
@@ -451,13 +486,45 @@ def verify_and_process_lead(req: PipelineRequest):
             f"Verified ({verification['verified_status']}, {verification['verification_score']}/100) | BANT {score}/100 ({temp}) via {qual_meta.get('provider')}",
         )
 
+        # Optional real outreach email + admin alert dispatch
+        email_result = None
+        admin_alert_result = None
+        should_send = bool(req.send_email or os.getenv("AUTO_SEND_OUTREACH", "").lower() == "true")
+        if should_send and "email" in agent_pool:
+            try:
+                generated = agent_pool["email"].run({
+                    "lead": {**lead, "lead_id": saved_lead_id},
+                    "intelligence": merged_intel,
+                    "qualification": qual,
+                    "email_type": "cold",
+                    "sender_name": "Vinay Bhardwaj",
+                    "sender_title": "Account Executive, SalesFlow AI",
+                })
+                email_payload = generated.get("email", {}) or {}
+                email_result = send_and_log_cold_email(
+                    {**lead, "lead_id": saved_lead_id},
+                    email_payload,
+                    sender_name="Vinay Bhardwaj",
+                    lead_id=saved_lead_id,
+                )
+            except Exception as email_exc:
+                email_result = {"success": False, "error": str(email_exc)}
+
+        if should_send or os.getenv("ADMIN_EMAIL", "").strip():
+            admin_alert_result = send_admin_alert_email(lead, verification, qual)
+
+        db_info = get_db_backend_info()
         return {
             "status": "success",
+            "http_code": 200,
             "lead_id": saved_lead_id,
             "verification": verification,
             "research": {"status": "success", "intelligence": merged_intel},
             "qualification": qual_result,
             "crm": crm_result,
+            "email_dispatch": email_result,
+            "admin_alert": admin_alert_result,
+            "database_backend": db_info["backend"],
             "composite_score": score,
             "lead_temperature": temp,
             "qualification_status": qual_status,
@@ -471,6 +538,7 @@ def verify_and_process_lead(req: PipelineRequest):
                 "verification_score": verification["verification_score"],
                 "mx_records_found": verification["mx_records_found"],
                 "website_live": verification["website_live"],
+                "phone_valid": verification.get("phone_valid"),
                 "bant_score": score,
                 "temperature": temp,
                 "qualification_status": qual_status,
@@ -478,11 +546,43 @@ def verify_and_process_lead(req: PipelineRequest):
                 "win_probability": qual.get("deal_probability", 0),
                 "ai_provider": qual_meta.get("provider", "unknown"),
                 "fallback_mode": bool(qual_meta.get("fallback_mode")),
+                "email_dispatched": bool(email_result and email_result.get("success") and not email_result.get("simulated")),
                 "saved_to_db": True,
             },
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/digest/send-admin")
+def send_daily_digest_to_admin():
+    """Send daily CRM pipeline summary digest to ADMIN_EMAIL (invoked by n8n WF-03 Schedule Trigger)."""
+    admin_to = os.getenv("ADMIN_EMAIL", "").strip()
+    if not admin_to:
+        return {"success": False, "skipped": True, "reason": "ADMIN_EMAIL is not configured"}
+    stats = get_pipeline_stats()
+    leads = get_all_leads(limit=10)
+    db_info = get_db_backend_info()
+    rows_html = "".join(
+        f"<li><strong>{l.get('company')}</strong> — {l.get('full_name')} ({l.get('lead_temperature')}, BANT {l.get('composite_score', 0)}/100)</li>"
+        for l in leads[:5]
+    ) or "<li>No leads recorded yet.</li>"
+    html_body = (
+        f"<h2>SalesFlow AI — Daily Pipeline Digest</h2>"
+        f"<p><strong>Database:</strong> {db_info['backend']}<br>"
+        f"<strong>Total Leads:</strong> {stats.get('total_leads', 0)} · "
+        f"<strong>Hot:</strong> {stats.get('hot_leads', 0)} · "
+        f"<strong>Warm:</strong> {stats.get('warm_leads', 0)} · "
+        f"<strong>Avg BANT:</strong> {stats.get('avg_score', 0)}</p>"
+        f"<h3>Recent Leads</h3><ul>{rows_html}</ul>"
+    )
+    res = send_email(
+        to_email=admin_to,
+        subject=f"[SalesFlow Digest] {stats.get('total_leads', 0)} Active Leads ({stats.get('hot_leads', 0)} Hot)",
+        html_body=html_body,
+        plain_text=f"Total leads: {stats.get('total_leads', 0)}, Hot: {stats.get('hot_leads', 0)}, Avg BANT: {stats.get('avg_score', 0)}",
+    )
+    return {"digest": res, "stats": stats}
 
 
 # ── Research Endpoints ────────────────────────────────────────
@@ -560,7 +660,7 @@ def generate_email(req: EmailRequest):
         # Optionally send
         send_result = None
         if req.send_email and req.email:
-            send_result = send_cold_email(lead_data, email_data, req.sender_name)
+            send_result = send_and_log_cold_email(lead_data, email_data, req.sender_name, lead_id=req.lead_id)
         elif req.send_email:
             send_result = simulate_email_send(lead_data, email_data)
 

@@ -1,8 +1,8 @@
 """
-CRM Database — Real SQLite Persistence Layer
-=============================================
-Replaces in-memory dict with a real SQLite database.
-Tracks leads, activities, emails, and pipeline stages.
+CRM Database — Dual-Backend Persistence Layer (Supabase PostgreSQL + SQLite WAL)
+================================================================================
+Supports cloud PostgreSQL (Supabase via DATABASE_URL) with automatic fallback
+to local thread-safe SQLite WAL when DATABASE_URL is unset or during isolated tests.
 """
 
 import sqlite3
@@ -10,17 +10,186 @@ import json
 import os
 import re
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any
 from contextlib import contextmanager
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'salesai.db')
+DEFAULT_DB_PATH = DB_PATH
 
-_last_initialized_path = None
+_last_initialized_target = None
 _db_initialized = False
 
+_SERIAL_ID_TABLES = (
+    "research_results",
+    "qualification_results",
+    "emails",
+    "activities",
+    "meetings",
+    "objections",
+    "hitl_approvals",
+)
 
-def get_connection() -> sqlite3.Connection:
-    """Acquire a thread-safe SQLite connection configured for concurrent WAL throughput."""
+
+def _get_postgres_url() -> str:
+    return (os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DB_URL") or "").strip()
+
+
+def is_postgres_active() -> bool:
+    """Return True when cloud PostgreSQL/Supabase is configured and DB_PATH is not overridden for tests."""
+    url = _get_postgres_url()
+    return (
+        url.startswith(("postgres://", "postgresql://"))
+        and os.path.abspath(DB_PATH) == os.path.abspath(DEFAULT_DB_PATH)
+    )
+
+
+def get_db_backend_info() -> Dict[str, Any]:
+    """Return non-sensitive metadata describing the active CRM database backend."""
+    if is_postgres_active():
+        raw_url = _get_postgres_url()
+        host_part = raw_url.split("@", 1)[-1].split("/", 1)[0] if "@" in raw_url else "supabase-postgres"
+        return {
+            "backend": "Supabase PostgreSQL",
+            "mode": "postgres",
+            "is_postgres": True,
+            "target": host_part,
+        }
+    return {
+        "backend": "SQLite WAL",
+        "mode": "sqlite",
+        "is_postgres": False,
+        "target": os.path.basename(DB_PATH),
+    }
+
+
+class _DualRow:
+    """Row object compatible with sqlite3.Row: supports row['col'], row[0], dict(row), and len(row)."""
+
+    def __init__(self, columns: List[str], values: tuple):
+        self._cols = list(columns)
+        self._vals = tuple(values)
+        self._map = dict(zip(self._cols, self._vals))
+
+    def keys(self) -> List[str]:
+        return list(self._cols)
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._vals[key]
+        return self._map[key]
+
+    def __len__(self) -> int:
+        return len(self._vals)
+
+    def __iter__(self):
+        return iter(self._vals)
+
+
+def _translate_sqlite_to_postgres(sql: str) -> tuple[str, bool]:
+    """Translate SQLite '?' parameterized SQL and INSERT OR IGNORE to PostgreSQL syntax."""
+    translated = re.sub(
+        r"INSERT\s+OR\s+IGNORE\s+INTO\s+leads\s*\(",
+        "INSERT INTO leads (",
+        sql.strip(),
+        flags=re.IGNORECASE,
+    )
+    had_insert_or_ignore = translated != sql.strip()
+    # Replace '?' placeholders outside single-quoted string literals
+    parts = []
+    in_quote = False
+    i = 0
+    while i < len(translated):
+        ch = translated[i]
+        if ch == "'":
+            in_quote = not in_quote
+            parts.append(ch)
+        elif ch == "?" and not in_quote:
+            parts.append("%s")
+        else:
+            parts.append(ch)
+        i += 1
+    pg_sql = "".join(parts)
+    if had_insert_or_ignore and "ON CONFLICT" not in pg_sql.upper():
+        pg_sql = pg_sql.rstrip(";") + " ON CONFLICT (lead_id) DO NOTHING"
+
+    wants_returning_id = False
+    if pg_sql.lstrip().upper().startswith("INSERT INTO ") and "RETURNING" not in pg_sql.upper():
+        for tbl in _SERIAL_ID_TABLES:
+            if re.match(rf"^\s*INSERT\s+INTO\s+{tbl}\b", pg_sql, flags=re.IGNORECASE):
+                pg_sql = pg_sql.rstrip(";") + " RETURNING id"
+                wants_returning_id = True
+                break
+    return pg_sql, wants_returning_id
+
+
+class _PgCursorAdapter:
+    """Thin cursor wrapper giving psycopg2 cursor sqlite3-compatible API."""
+
+    def __init__(self, raw_cursor):
+        self._cur = raw_cursor
+        self.lastrowid = None
+
+    def _wrap_row(self, row):
+        if row is None:
+            return None
+        cols = [desc[0] for desc in (self._cur.description or [])]
+        return _DualRow(cols, row)
+
+    def execute(self, sql: str, params=()):
+        pg_sql, wants_id = _translate_sqlite_to_postgres(sql)
+        self._cur.execute(pg_sql, tuple(params) if params else ())
+        if wants_id:
+            ret = self._cur.fetchone()
+            self.lastrowid = ret[0] if ret else None
+        return self
+
+    def executescript(self, script: str):
+        for stmt in script.split(";"):
+            clean = stmt.strip()
+            if clean:
+                self._cur.execute(clean)
+        return self
+
+    def fetchone(self):
+        return self._wrap_row(self._cur.fetchone())
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        cols = [desc[0] for desc in (self._cur.description or [])]
+        return [_DualRow(cols, r) for r in rows]
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class _PgConnectionAdapter:
+    """Thin connection wrapper giving psycopg2 connection sqlite3-compatible execute()/cursor()/commit()/close()."""
+
+    def __init__(self, dsn: str):
+        import psycopg2  # type: ignore
+        self._conn = psycopg2.connect(dsn, connect_timeout=10)
+
+    def cursor(self) -> _PgCursorAdapter:
+        return _PgCursorAdapter(self._conn.cursor())
+
+    def execute(self, sql: str, params=()) -> _PgCursorAdapter:
+        cur = self.cursor()
+        return cur.execute(sql, params)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+
+def get_connection():
+    """Acquire a thread-safe database connection (Supabase PostgreSQL in cloud or SQLite WAL locally)."""
+    if is_postgres_active():
+        return _PgConnectionAdapter(_get_postgres_url())
     conn = sqlite3.connect(DB_PATH, timeout=60.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -33,7 +202,7 @@ def get_connection() -> sqlite3.Connection:
 
 @contextmanager
 def db_session():
-    """Context manager for thread-isolated SQLite sessions with automatic commit/rollback."""
+    """Context manager for thread-isolated DB sessions with automatic commit/rollback."""
     init_database()
     conn = get_connection()
     try:
@@ -47,16 +216,17 @@ def db_session():
 
 
 def init_database(force: bool = False):
-    """Initialize all tables if they don't exist (executed once per DB_PATH)."""
-    global _db_initialized, _last_initialized_path
-    curr_path = os.path.abspath(DB_PATH)
-    if not force and _db_initialized and _last_initialized_path == curr_path:
+    """Initialize all tables if they don't exist (executed once per target)."""
+    global _db_initialized, _last_initialized_target
+    using_pg = is_postgres_active()
+    curr_target = _get_postgres_url() if using_pg else os.path.abspath(DB_PATH)
+    if not force and _db_initialized and _last_initialized_target == curr_target:
         return
     conn = get_connection()
     try:
         c = conn.cursor()
-
-        c.executescript("""
+        pk_auto = "SERIAL PRIMARY KEY" if using_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        c.executescript(f"""
         CREATE TABLE IF NOT EXISTS leads (
             lead_id         TEXT PRIMARY KEY,
             full_name       TEXT,
@@ -80,7 +250,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS research_results (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            id              {pk_auto},
             lead_id         TEXT,
             intelligence    TEXT,
             researched_at   TEXT,
@@ -88,7 +258,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS qualification_results (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            id              {pk_auto},
             lead_id         TEXT,
             bant_scores     TEXT,
             qualification   TEXT,
@@ -97,7 +267,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS emails (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            id              {pk_auto},
             lead_id         TEXT,
             email_type      TEXT,
             subject_a       TEXT,
@@ -116,7 +286,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS activities (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            id              {pk_auto},
             lead_id         TEXT,
             activity_type   TEXT,
             description     TEXT,
@@ -127,7 +297,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS meetings (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            id              {pk_auto},
             lead_id         TEXT,
             title           TEXT,
             scheduled_at    TEXT,
@@ -140,7 +310,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS objections (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            id              {pk_auto},
             lead_id         TEXT,
             objection_text  TEXT,
             objection_type  TEXT,
@@ -151,7 +321,7 @@ def init_database(force: bool = False):
         );
 
         CREATE TABLE IF NOT EXISTS hitl_approvals (
-            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            id                  {pk_auto},
             approval_token      TEXT UNIQUE,
             lead_id             TEXT,
             item_type           TEXT,
@@ -173,7 +343,7 @@ def init_database(force: bool = False):
         """)
         conn.commit()
         _db_initialized = True
-        _last_initialized_path = curr_path
+        _last_initialized_target = curr_target
     finally:
         conn.close()
 
@@ -594,8 +764,16 @@ def create_approval_request(
             row_id = c.lastrowid
             conn.commit()
             break
-        except sqlite3.IntegrityError as e:
-            if "UNIQUE constraint failed" in str(e) and attempt < 4:
+        except Exception as e:
+            err_lower = str(e).lower()
+            is_unique_dup = (
+                isinstance(e, sqlite3.IntegrityError)
+                or "integrityerror" in type(e).__name__.lower()
+                or "unique" in err_lower
+                or "duplicate key" in err_lower
+            )
+            if is_unique_dup and attempt < 4:
+                conn.rollback()
                 approval_token = f"HITL-AUTH-{secrets.token_hex(8).upper()}"
                 continue
             conn.close()

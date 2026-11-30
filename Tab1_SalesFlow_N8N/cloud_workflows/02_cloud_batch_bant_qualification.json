@@ -1,0 +1,92 @@
+{
+  "name": "Cloud WF-02 - Lead Scoring & BANT Qualification",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "qualify-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cloud-wf02-webhook",
+      "name": "Webhook: Qualify Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.SALESFLOW_API_URL || 'https://salesflow-api.railway.app') + '/api/lead/verify-and-process' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body || $json) }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "cloud-wf02-api",
+      "name": "HTTP: Verify & Score Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.saved_to_db === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "cloud-wf02-if-real",
+      "name": "IF: Lead Verified Real?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "cloud-wf02-ok",
+      "name": "Respond: HTTP 200 Qualified",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [960, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'REJECTED_UNVERIFIED', code: 422, error: $json.error || 'Fake or unverified lead rejected', warnings: $json.warnings || [] }) }}",
+        "options": { "responseCode": 422 }
+      },
+      "id": "cloud-wf02-422",
+      "name": "Respond: HTTP 422 Rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [960, 400]
+    }
+  ],
+  "connections": {
+    "Webhook: Qualify Lead": {
+      "main": [[{ "node": "HTTP: Verify & Score Lead", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Verify & Score Lead": {
+      "main": [[{ "node": "IF: Lead Verified Real?", "type": "main", "index": 0 }]]
+    },
+    "IF: Lead Verified Real?": {
+      "main": [
+        [{ "node": "Respond: HTTP 200 Qualified", "type": "main", "index": 0 }],
+        [{ "node": "Respond: HTTP 422 Rejected", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

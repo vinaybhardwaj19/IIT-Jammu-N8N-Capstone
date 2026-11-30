@@ -1,0 +1,46 @@
+{
+  "name": "Cloud WF-03 - Daily Pipeline Digest to Admin (09:00 IST)",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cloud-wf03-cron",
+      "name": "Schedule: 09:00 IST Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.SALESFLOW_API_URL || 'https://salesflow-api.railway.app') + '/api/digest/send-admin' }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "cloud-wf03-send",
+      "name": "HTTP: Send Daily Pipeline Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 300]
+    }
+  ],
+  "connections": {
+    "Schedule: 09:00 IST Daily": {
+      "main": [[{ "node": "HTTP: Send Daily Pipeline Digest", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  }
+}

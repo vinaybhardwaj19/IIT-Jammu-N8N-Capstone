@@ -3,6 +3,7 @@
 *.env
 .env.*
 !.env.example
+!.env.cloud.example
 
 # Local SQLite Database & WAL Locks
 salesai.db

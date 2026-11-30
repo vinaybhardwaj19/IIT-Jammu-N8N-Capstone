@@ -834,5 +834,116 @@ def test_n8n_runner_renders_http_422_rejection(monkeypatch):
     assert '"rejected": true' in telemetry
 
 
+def test_phone_and_abstract_api_verification_and_strict_422(monkeypatch):
+    """Verify phone pattern validation, Abstract API rejection, and strict=true HTTP 422 response."""
+    from fastapi.testclient import TestClient
+    import api_server
+    from tools import crm_database as crm_module
+    from tools import web_research as wr
+
+    # 1. Phone guard rejects synthetic/test numbers and accepts plausible international formats
+    bad_phone = wr.verify_phone_number("0000000000")
+    assert bad_phone["valid"] is False
+    fictional_phone = wr.verify_phone_number("+1-555-0199")
+    assert fictional_phone["valid"] is False
+    good_phone = wr.verify_phone_number("+1-415-890-1234")
+    assert good_phone["valid"] is True
+
+    # 2. Disposable 200+ blocklist catches burner domains
+    assert "mailinator.com" in wr._DISPOSABLE_OR_TEST_DOMAINS
+    assert "fakemail.net" in wr._DISPOSABLE_OR_TEST_DOMAINS
+
+    # 3. Abstract API undeliverable flag triggers HTTP 422 with strict=true
+    monkeypatch.setattr(wr, "_lookup_mx_doh", lambda d: ["mx.supabase.io"])
+    monkeypatch.setattr(wr.socket, "getaddrinfo", lambda host, *a, **kw: [(2, 1, 6, "", ("104.18.1.1", 0))])
+    monkeypatch.setattr(wr, "check_website_live", lambda u: {"live": True, "url": u, "title": "Supabase"})
+    monkeypatch.setattr(wr, "verify_email_abstract_api", lambda email: {"configured": True, "deliverability": "UNDELIVERABLE", "is_disposable_email": False})
+    monkeypatch.setattr(wr, "enrich_lead", lambda **kw: {"company": kw.get("company_name"), "data_sources": [], "recent_news": []})
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-strict422-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        client = TestClient(api_server.app)
+        resp = client.post(
+            "/api/lead/verify-and-process?strict=true",
+            json={"full_name": "Bad Email", "company": "Supabase", "email": "ghost@supabase.com"},
+        )
+        assert resp.status_code == 422
+        body = resp.json()
+        assert body["status"] == "rejected_unverified"
+        assert body["saved_to_db"] is False
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_sendgrid_real_email_and_postgres_sql_translation(monkeypatch):
+    """Verify SendGrid transport path and SQLite->Postgres SQL translation helper."""
+    from tools import email_sender as es
+    from tools import crm_database as crm_module
+
+    # 1. Mock SendGrid HTTP 202
+    monkeypatch.setenv("SENDGRID_API_KEY", "SG.mock-test-key")
+    monkeypatch.setenv("SENDGRID_FROM_EMAIL", "vinay@salesflow.ai")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@salesflow.ai")
+
+    sent_calls = []
+
+    class FakeSgResp:
+        status_code = 202
+        headers = {"X-Message-Id": "sg-msg-123"}
+        text = ""
+
+    def fake_post(url, headers=None, json=None, timeout=12):
+        sent_calls.append({"url": url, "json": json})
+        return FakeSgResp()
+
+    monkeypatch.setattr(es.requests, "post", fake_post)
+    res = es.send_cold_email(
+        {"full_name": "Paul", "company": "Supabase", "email": "paul@supabase.com"},
+        {"subject_line_a": "Hello Paul", "email_body": "<p>Test outreach</p>"},
+    )
+    assert res["success"] is True
+    assert res["transport"] == "sendgrid"
+    assert res["status"] == "LIVE_DELIVERED_SENDGRID"
+    assert sent_calls[0]["json"]["personalizations"][0]["to"][0]["email"] == "paul@supabase.com"
+    assert es.get_smtp_status()["transport"] == "sendgrid"
+
+    # 2. Postgres SQL translation helper keeps string literals intact and rewrites INSERT OR IGNORE + ?
+    pg_sql, wants_id = crm_module._translate_sqlite_to_postgres(
+        "INSERT INTO emails (lead_id, email_type) VALUES (?, ?)"
+    )
+    assert pg_sql == "INSERT INTO emails (lead_id, email_type) VALUES (%s, %s) RETURNING id"
+    assert wants_id is True
+    pg_ins_ign, _ = crm_module._translate_sqlite_to_postgres(
+        "INSERT OR IGNORE INTO leads (lead_id, full_name) VALUES (?, ?)"
+    )
+    assert "ON CONFLICT (lead_id) DO NOTHING" in pg_ins_ign
+    assert "%s, %s" in pg_ins_ign
+
+
+def test_cloud_workflow_json_definitions():
+    """Verify cloud_workflows JSON files exist, parse cleanly, and reference valid edges."""
+    cloud_dir = os.path.join(PROJECT_ROOT, "Tab1_SalesFlow_N8N", "cloud_workflows")
+    for fname in (
+        "01_cloud_lead_capture_verify_email.json",
+        "02_cloud_batch_bant_qualification.json",
+        "03_cloud_daily_digest_schedule.json",
+    ):
+        fpath = os.path.join(cloud_dir, fname)
+        assert os.path.exists(fpath)
+        with open(fpath, "r", encoding="utf-8") as f:
+            wf = json.load(f)
+        node_names = {n["name"] for n in wf["nodes"]}
+        for outs in wf.get("connections", {}).values():
+            for branches in outs.values():
+                for branch in branches:
+                    assert all(edge["node"] in node_names for edge in branch)
+
+
+
 
 

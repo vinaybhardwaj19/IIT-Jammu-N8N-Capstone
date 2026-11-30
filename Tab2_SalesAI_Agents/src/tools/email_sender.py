@@ -15,12 +15,13 @@ import os
 import re
 import smtplib
 import ssl
+import requests
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
 from email import encoders
 from datetime import datetime
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -33,7 +34,7 @@ for _p in [
         load_dotenv(os.path.abspath(_p))
 
 def get_smtp_config() -> Dict:
-    """Return active SMTP configuration dynamically from environment."""
+    """Return active email transport configuration dynamically from environment (SendGrid or SMTP)."""
     host = os.getenv("SMTP_HOST", "smtp.ethereal.email").strip()
     try:
         port = int(os.getenv("SMTP_PORT", "587"))
@@ -41,16 +42,27 @@ def get_smtp_config() -> Dict:
         port = 587
     user = os.getenv("SMTP_USER", "").strip()
     password = os.getenv("SMTP_PASSWORD", "").strip()
-    from_name = os.getenv("SMTP_FROM_NAME", "SalesAI SDR | SalesFlow CRM").strip()
-    enabled = bool(user and password)
+    from_name = os.getenv("SMTP_FROM_NAME", "Vinay Bhardwaj | SalesFlow AI").strip()
+    sendgrid_key = os.getenv("SENDGRID_API_KEY", "").strip()
+    sendgrid_from = (os.getenv("SENDGRID_FROM_EMAIL") or user or "salesflow@salesflow-ai.app").strip()
+    admin_email = os.getenv("ADMIN_EMAIL", "").strip()
+    smtp_enabled = bool(user and password)
+    sendgrid_enabled = bool(sendgrid_key and sendgrid_from)
     return {
         "host": host,
         "port": port,
         "user": user,
         "password": password,
         "from_name": from_name,
-        "enabled": enabled
+        "sendgrid_key": sendgrid_key,
+        "sendgrid_from": sendgrid_from,
+        "sendgrid_enabled": sendgrid_enabled,
+        "smtp_enabled": smtp_enabled,
+        "admin_email": admin_email,
+        "enabled": sendgrid_enabled or smtp_enabled,
+        "transport": "sendgrid" if sendgrid_enabled else ("smtp" if smtp_enabled else "sandbox"),
     }
+
 
 # Initial exported constants
 _cfg = get_smtp_config()
@@ -63,8 +75,75 @@ SMTP_ENABLED  = _cfg["enabled"]
 
 
 def can_send_email() -> bool:
-    """Check if SMTP is configured."""
+    """Check if SendGrid or SMTP is configured."""
     return get_smtp_config()["enabled"]
+
+
+def _send_via_sendgrid(
+    to_email: str,
+    subject: str,
+    full_html: str,
+    plain_text: str,
+    from_name: str,
+    from_email: str,
+    api_key: str,
+    reply_to: str = "",
+    cc: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Send email via SendGrid v3 REST API (100 free emails/day, reliable across cloud hosts)."""
+    personalization: Dict[str, Any] = {"to": [{"email": to_email}]}
+    if cc:
+        personalization["cc"] = [{"email": addr} for addr in cc if addr]
+    content = []
+    if plain_text:
+        content.append({"type": "text/plain", "value": plain_text})
+    content.append({"type": "text/html", "value": full_html})
+
+    payload: Dict[str, Any] = {
+        "personalizations": [personalization],
+        "from": {"email": from_email, "name": from_name},
+        "subject": subject,
+        "content": content,
+    }
+    if reply_to:
+        payload["reply_to"] = {"email": reply_to}
+
+    try:
+        resp = requests.post(
+            "https://api.sendgrid.com/v3/mail/send",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=12,
+        )
+        if resp.status_code in (200, 202):
+            msg_id = resp.headers.get("X-Message-Id", f"sg-{int(datetime.now().timestamp())}")
+            return {
+                "success": True,
+                "transport": "sendgrid",
+                "message_id": msg_id,
+                "sent_to": to_email,
+                "subject": subject,
+                "sender": f"{from_name} <{from_email}>",
+                "host": "api.sendgrid.com",
+                "sent_at": datetime.now().isoformat(),
+                "status": "LIVE_DELIVERED_SENDGRID",
+            }
+        return {
+            "success": False,
+            "transport": "sendgrid",
+            "error": f"SendGrid HTTP {resp.status_code}: {resp.text[:200]}",
+            "sent_at": datetime.now().isoformat(),
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "transport": "sendgrid",
+            "error": f"SendGrid transport error: {exc}",
+            "sent_at": datetime.now().isoformat(),
+        }
 
 
 def send_email(
@@ -77,27 +156,44 @@ def send_email(
     cc: Optional[List[str]] = None,
     attachments: Optional[List[str]] = None
 ) -> Dict:
-    """
-    Send a real email via SMTP.
-    
-    Returns:
-        dict with status, message_id, sent_at, viewer_url
-    """
+    """Send a real email via SendGrid (primary) or SMTP TLS/SSL (fallback), or sandbox if unconfigured."""
     cfg = get_smtp_config()
+    if not _validate_email(to_email):
+        return {"success": False, "error": f"Invalid email address: {to_email}"}
+
     if not cfg["enabled"]:
         return {
             "success": True,
             "simulated": True,
+            "transport": "sandbox",
             "message_id": f"sandbox-msg-{int(datetime.now().timestamp())}",
             "sent_to": to_email,
             "subject": subject,
             "sender": f"{from_name or cfg['from_name']} <sandbox@salesflow-crm.com>",
             "sent_at": datetime.now().isoformat(),
-            "status": "SANDBOX_SPOOL_OK (Configure SMTP_USER & SMTP_PASSWORD in .env for live relay)",
+            "status": "SANDBOX_SPOOL_OK (Configure SENDGRID_API_KEY or SMTP_USER/SMTP_PASSWORD for live relay)",
         }
 
-    if not _validate_email(to_email):
-        return {"success": False, "error": f"Invalid email address: {to_email}"}
+    full_html = _wrap_html_template(html_body, subject, recipient_email=to_email)
+
+    # Primary: SendGrid v3 REST API (when SENDGRID_API_KEY set and no file attachments)
+    if cfg["sendgrid_enabled"] and not attachments:
+        sg_res = _send_via_sendgrid(
+            to_email=to_email,
+            subject=subject,
+            full_html=full_html,
+            plain_text=plain_text,
+            from_name=from_name or cfg["from_name"],
+            from_email=cfg["sendgrid_from"],
+            api_key=cfg["sendgrid_key"],
+            reply_to=reply_to or cfg["sendgrid_from"],
+            cc=cc,
+        )
+        if sg_res.get("success") or not cfg["smtp_enabled"]:
+            return sg_res
+
+    if not cfg["smtp_enabled"]:
+        return {"success": False, "error": "Email transport configured for SendGrid failed and SMTP fallback is not set."}
 
     try:
         msg = MIMEMultipart("alternative")
@@ -108,8 +204,6 @@ def send_email(
             msg["Reply-To"] = reply_to
         if cc:
             msg["Cc"] = ", ".join(cc)
-
-        full_html = _wrap_html_template(html_body, subject)
 
         # Attach plain text first, HTML second (email clients prefer last attachment)
         if plain_text:
@@ -151,6 +245,7 @@ def send_email(
 
         return {
             "success": True,
+            "transport": "smtp",
             "message_id": msg.get("Message-ID", f"msg-{int(datetime.now().timestamp())}"),
             "sent_to": to_email,
             "subject": subject,
@@ -195,8 +290,94 @@ def send_cold_email(lead: Dict, email_data: Dict, sender_name: str = "Vinay Bhar
         subject=subject,
         html_body=html_body,
         plain_text=plain_text,
-        from_name=f"{sender_name} | SalesFlow CRM",
-        reply_to=cfg["user"]
+        from_name=f"{sender_name} | SalesFlow AI",
+        reply_to=cfg["sendgrid_from"] if cfg["sendgrid_enabled"] else cfg["user"]
+    )
+
+
+def send_and_log_cold_email(
+    lead: Dict,
+    email_data: Dict,
+    sender_name: str = "Vinay Bhardwaj",
+    lead_id: Optional[str] = None,
+) -> Dict:
+    """Send cold outreach email and persist tracking record to CRM database."""
+    send_res = send_cold_email(lead, email_data, sender_name=sender_name)
+    resolved_id = lead_id or lead.get("lead_id")
+    if resolved_id:
+        try:
+            from tools.crm_database import save_email, mark_email_sent, log_activity
+            eid = save_email(resolved_id, "cold", email_data)
+            if send_res.get("success") and not send_res.get("simulated"):
+                mark_email_sent(eid)
+            log_activity(
+                resolved_id,
+                "email_dispatched",
+                f"Cold email to {lead.get('email')}: {send_res.get('status')}",
+                "sent" if send_res.get("success") else "failed",
+                sender_name,
+            )
+        except Exception:
+            pass
+    return send_res
+
+
+def send_admin_alert_email(lead: Dict, verification: Dict, qualification: Dict) -> Dict:
+    """Send real internal notification email to ADMIN_EMAIL when a verified lead enters the pipeline."""
+    cfg = get_smtp_config()
+    admin_to = cfg.get("admin_email", "").strip()
+    if not admin_to:
+        return {"success": False, "skipped": True, "reason": "ADMIN_EMAIL not configured"}
+
+    company = html.escape(str(lead.get("company") or "Unknown Company"))
+    name = html.escape(str(lead.get("full_name") or "Unknown Contact"))
+    email_addr = html.escape(str(lead.get("email") or ""))
+    phone_val = html.escape(str(verification.get("phone") or lead.get("phone") or "Not provided"))
+    v_score = verification.get("verification_score", 0)
+    bant_score = qualification.get("composite_score", 0)
+    temp = html.escape(str(qualification.get("lead_temperature", "Cold")))
+
+    subject = f"[SalesFlow AI] New Verified {temp} Lead: {lead.get('company')} (BANT {bant_score}/100)"
+    body_html = f"""
+    <h2>New Verified Lead Processed</h2>
+    <p><strong>Contact:</strong> {name} ({email_addr})<br>
+    <strong>Phone:</strong> {phone_val}<br>
+    <strong>Company:</strong> {company}<br>
+    <strong>Verification:</strong> {verification.get('verified_status')} ({v_score}/100)<br>
+    <strong>BANT Score:</strong> {bant_score}/100 ({temp})<br>
+    <strong>Estimated Deal:</strong> {html.escape(str(qualification.get('estimated_deal_size') or 'TBD'))}</p>
+    """
+    plain = (
+        f"New Verified Lead: {lead.get('full_name')} <{lead.get('email')}>\n"
+        f"Company: {lead.get('company')} | Phone: {verification.get('phone') or lead.get('phone') or 'N/A'}\n"
+        f"Verification: {verification.get('verified_status')} ({v_score}/100)\n"
+        f"BANT: {bant_score}/100 ({qualification.get('lead_temperature', 'Cold')})"
+    )
+    return send_email(to_email=admin_to, subject=subject, html_body=body_html, plain_text=plain)
+
+
+def send_hitl_approval_email(manager_email: str, approval_item: Dict, app_base_url: str = "") -> Dict:
+    """Send HITL approval notification email with token & direct portal instructions."""
+    if not manager_email:
+        return {"success": False, "skipped": True, "reason": "Manager email not provided"}
+    token = html.escape(str(approval_item.get("approval_token") or ""))
+    title = html.escape(str(approval_item.get("title") or "HITL Approval Request"))
+    company = html.escape(str(approval_item.get("lead_company") or ""))
+    deal = html.escape(str(approval_item.get("deal_amount") or ""))
+    base_link = (app_base_url or os.getenv("PUBLIC_APP_URL") or "").rstrip("/")
+    review_line = f"<p><a class='cta-button' href='{html.escape(base_link)}'>Open HITL Supervisory Center</a></p>" if base_link else ""
+    body_html = f"""
+    <h2>HITL Supervisory Sign-Off Required</h2>
+    <p><strong>Asset:</strong> {title}<br>
+    <strong>Account:</strong> {company} · <strong>Value:</strong> {deal}<br>
+    <strong>Approval Token:</strong> <code>{token}</code></p>
+    {review_line}
+    """
+    return send_email(
+        to_email=manager_email,
+        subject=f"[HITL Sign-off] {approval_item.get('title', 'Approval Required')} ({approval_item.get('approval_token')})",
+        html_body=body_html,
+        plain_text=f"HITL Approval Required: {approval_item.get('title')} | Token: {approval_item.get('approval_token')}",
     )
 
 
@@ -232,10 +413,13 @@ def _sanitize_email_html_body(body: str) -> str:
     return cleaned
 
 
-def _wrap_html_template(body: str, subject: str) -> str:
-    """Wrap email body in a clean, professional HTML template."""
+def _wrap_html_template(body: str, subject: str, recipient_email: str = "") -> str:
+    """Wrap email body in a clean, professional HTML template with compliance footer."""
+    from urllib.parse import quote_plus
     safe_subject = html.escape(str(subject), quote=True)
     safe_body = _sanitize_email_html_body(body)
+    base_url = (os.getenv("PUBLIC_APP_URL") or "").rstrip("/")
+    unsub_url = f"{base_url}/unsubscribe?email={quote_plus(recipient_email)}" if base_url and recipient_email else "#unsubscribe"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -243,29 +427,29 @@ def _wrap_html_template(body: str, subject: str) -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{safe_subject}</title>
   <style>
-    body {{ margin:0; padding:0; background:#f5f5f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }}
-    .wrapper {{ max-width:600px; margin:20px auto; background:#ffffff; border-radius:8px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,0.1); }}
-    .header {{ background:linear-gradient(135deg, #6366f1, #ec4899); padding:20px 30px; }}
-    .header-title {{ color:white; font-size:18px; font-weight:700; margin:0; }}
-    .content {{ padding:30px; color:#333; line-height:1.7; }}
+    body {{ margin:0; padding:0; background:#f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }}
+    .wrapper {{ max-width:600px; margin:20px auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; }}
+    .header {{ background:#111827; padding:18px 28px; }}
+    .header-title {{ color:#ffffff; font-size:16px; font-weight:700; margin:0; }}
+    .content {{ padding:28px; color:#1e293b; line-height:1.7; }}
     .content p {{ margin:0 0 16px; }}
-    .footer {{ background:#f9f9f9; padding:15px 30px; border-top:1px solid #eee; font-size:12px; color:#999; }}
-    .cta-button {{ display:inline-block; background:#2563eb; color:white; padding:12px 28px; border-radius:6px; text-decoration:none; font-weight:600; margin:10px 0; }}
+    .footer {{ background:#f8fafc; padding:14px 28px; border-top:1px solid #e2e8f0; font-size:12px; color:#64748b; }}
+    .cta-button {{ display:inline-block; background:#2563eb; color:#ffffff; padding:11px 24px; border-radius:6px; text-decoration:none; font-weight:600; margin:10px 0; }}
     a {{ color:#2563eb; }}
   </style>
 </head>
 <body>
   <div class="wrapper">
     <div class="header">
-      <p class="header-title">SalesFlow CRM</p>
+      <p class="header-title">Vinay Bhardwaj | SalesFlow AI</p>
     </div>
     <div class="content">
       {safe_body}
     </div>
     <div class="footer">
-      <p>SalesFlow CRM • AI-Powered Sales Automation<br>
-      You're receiving this because you were identified as a potential fit.<br>
-      <a href="#">Unsubscribe</a> | <a href="#">View in browser</a></p>
+      <p>SalesFlow AI · IIT Jammu Summer School Capstone<br>
+      You're receiving this outreach because your business profile matched our B2B workflow analysis.<br>
+      <a href="{html.escape(unsub_url, quote=True)}">Unsubscribe</a></p>
     </div>
   </div>
 </body>
@@ -273,15 +457,29 @@ def _wrap_html_template(body: str, subject: str) -> str:
 
 
 def get_smtp_status() -> Dict:
-    """Return current SMTP configuration status (safe, no password exposed)."""
+    """Return current active email transport status (SendGrid / SMTP / Sandbox — safe, no secrets exposed)."""
     cfg = get_smtp_config()
+    if cfg["sendgrid_enabled"]:
+        from_masked = cfg["sendgrid_from"]
+        return {
+            "configured": True,
+            "transport": "sendgrid",
+            "host": "api.sendgrid.com",
+            "port": 443,
+            "user": from_masked,
+            "from_name": cfg["from_name"],
+            "admin_email": cfg["admin_email"],
+            "status": f"SendGrid Live API active ({from_masked})",
+        }
     user_masked = cfg["user"][:3] + "***" + cfg["user"].split("@")[-1] if cfg["user"] and "@" in cfg["user"] else ("Configured" if cfg["user"] else "Not set")
     viewer = " · Review online: https://ethereal.email/messages" if "ethereal" in cfg["host"].lower() else ""
     return {
         "configured": cfg["enabled"],
+        "transport": cfg["transport"],
         "host": cfg["host"],
         "port": cfg["port"],
         "user": user_masked,
         "from_name": cfg["from_name"],
-        "status": f"Ready to send real emails via {cfg['host']}:{cfg['port']}{viewer}" if cfg["enabled"] else "Sandbox mode active: add SMTP credentials to .env for external relay"
+        "admin_email": cfg["admin_email"],
+        "status": f"Ready to send real emails via {cfg['host']}:{cfg['port']}{viewer}" if cfg["enabled"] else "Sandbox mode active: set SENDGRID_API_KEY or SMTP credentials for live email delivery"
     }
