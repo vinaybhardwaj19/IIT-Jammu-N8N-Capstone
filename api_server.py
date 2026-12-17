@@ -27,7 +27,7 @@ import json
 import hmac
 import hashlib
 from datetime import datetime
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, 'Tab2_SalesAI_Agents'))
@@ -67,7 +67,7 @@ from tools.crm_database import (
 )
 from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
-    send_email, simulate_email_send, get_smtp_status
+    send_email, simulate_email_send, get_smtp_status, verify_unsubscribe_signature
 )
 from tools.web_research import verify_real_lead
 from workflow_node_engine import run_node_pipeline
@@ -92,28 +92,38 @@ def _is_production() -> bool:
     return os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
 
 
+def _allow_insecure_dev() -> bool:
+    """Explicit opt-in for unauthenticated local dev only; never honored in production."""
+    if _is_production():
+        return False
+    return os.getenv("ALLOW_INSECURE_DEV", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _extract_bearer_token(authorization: Optional[str]) -> str:
     if authorization and authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
     return ""
 
 
-def require_hitl_auth(
+def require_api_auth(
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None),
 ) -> None:
-    """Enforce API token auth on mutating HITL endpoints when configured or in production."""
+    """Enforce API token auth on all /api/* routes (fail closed unless ALLOW_INSECURE_DEV=true in dev)."""
     expected = (os.getenv("API_AUTH_TOKEN") or os.getenv("HITL_API_TOKEN") or "").strip()
     if not expected:
-        if _is_production():
-            raise HTTPException(
-                status_code=503,
-                detail="HITL mutating endpoints require API_AUTH_TOKEN in production.",
-            )
-        return
+        if _allow_insecure_dev():
+            return
+        raise HTTPException(
+            status_code=503,
+            detail="API authentication failed closed: configure API_AUTH_TOKEN (or ALLOW_INSECURE_DEV=true for local dev).",
+        )
     candidate = (x_api_key or _extract_bearer_token(authorization) or "").strip()
     if not candidate or not hmac.compare_digest(candidate, expected):
         raise HTTPException(status_code=401, detail="Unauthorized: valid API_AUTH_TOKEN required.")
+
+
+require_hitl_auth = require_api_auth
 
 
 async def require_webhook_auth(
@@ -122,15 +132,15 @@ async def require_webhook_auth(
     x_webhook_secret: Optional[str] = Header(default=None),
     x_hub_signature_256: Optional[str] = Header(default=None),
 ) -> None:
-    """Verify shared secret or HMAC-SHA256 signature on /webhook/n8n when configured or in production."""
+    """Verify shared secret or HMAC-SHA256 signature on /webhook/n8n (fail closed unless ALLOW_INSECURE_DEV=true in dev)."""
     expected = (os.getenv("WEBHOOK_HMAC_SECRET") or os.getenv("WEBHOOK_SECRET") or "").strip()
     if not expected:
-        if _is_production():
-            raise HTTPException(
-                status_code=503,
-                detail="Webhook endpoint requires WEBHOOK_HMAC_SECRET or WEBHOOK_SECRET in production.",
-            )
-        return
+        if _allow_insecure_dev():
+            return
+        raise HTTPException(
+            status_code=503,
+            detail="Webhook authentication failed closed: configure WEBHOOK_HMAC_SECRET (or ALLOW_INSECURE_DEV=true for local dev).",
+        )
     candidate = (x_webhook_secret or _extract_bearer_token(authorization) or "").strip()
     if candidate and hmac.compare_digest(candidate, expected):
         return
@@ -142,6 +152,33 @@ async def require_webhook_auth(
     raise HTTPException(status_code=401, detail="Unauthorized webhook request.")
 
 
+def _build_allowed_origins() -> List[str]:
+    """Resolve explicit CORS origins; disallow wildcard '*' in production and by default."""
+    is_prod = _is_production()
+    allow_insecure = _allow_insecure_dev()
+    raw = os.getenv("ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        origins = [] if is_prod else [
+            "http://localhost:7860",
+            "http://127.0.0.1:7860",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ]
+    else:
+        origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    if "*" in origins:
+        origins = [o for o in origins if o != "*"]
+        if allow_insecure and not is_prod:
+            origins.append("*")
+    for _cloud_env in ("RENDER_EXTERNAL_URL", "FIREBASE_HOSTING_URL", "PUBLIC_APP_URL", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
+        _cloud_origin = os.getenv(_cloud_env, "").strip().rstrip("/")
+        if _cloud_origin and not _cloud_origin.startswith(("http://", "https://")):
+            _cloud_origin = f"https://{_cloud_origin}"
+        if _cloud_origin and _cloud_origin not in origins:
+            origins.append(_cloud_origin)
+    return origins
+
+
 # ── App Setup ─────────────────────────────────────────────────
 app = FastAPI(
     title="SalesAI SDR API",
@@ -151,18 +188,8 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-_raw_origins = os.getenv(
-    "ALLOWED_ORIGINS",
-    "http://localhost:7860,http://127.0.0.1:7860,http://localhost:8000,http://127.0.0.1:8000",
-).strip()
-_allowed_origins = [o.strip().rstrip("/") for o in _raw_origins.split(",") if o.strip()]
-for _cloud_env in ("RENDER_EXTERNAL_URL", "FIREBASE_HOSTING_URL", "PUBLIC_APP_URL", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
-    _cloud_origin = os.getenv(_cloud_env, "").strip().rstrip("/")
-    if _cloud_origin and not _cloud_origin.startswith(("http://", "https://")):
-        _cloud_origin = f"https://{_cloud_origin}"
-    if _cloud_origin and _cloud_origin not in _allowed_origins:
-        _allowed_origins.append(_cloud_origin)
-_allow_wildcard = "*" in _allowed_origins
+_allowed_origins = _build_allowed_origins()
+_allow_wildcard = ("*" in _allowed_origins) and _allow_insecure_dev() and not _is_production()
 
 app.add_middleware(
     CORSMiddleware,
@@ -370,10 +397,12 @@ def health_check(db: Any = Depends(get_db)):
 
 
 @app.get("/unsubscribe", response_class=HTMLResponse)
-def unsubscribe_page(email: str = ""):
-    """Opt-out landing page for outreach compliance links."""
+def unsubscribe_page(email: str = "", sig: str = ""):
+    """Signed opt-out landing page for outreach compliance links."""
     import html as html_lib
-    safe_email = html_lib.escape(email or "your email")
+    if not verify_unsubscribe_signature(email, sig):
+        raise HTTPException(status_code=403, detail="Invalid or missing unsubscribe signature.")
+    safe_email = html_lib.escape(email.strip())
     return HTMLResponse(
         f"<html><body style='font-family:sans-serif;max-width:520px;margin:60px auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;'>"
         f"<h2>Unsubscribed</h2><p><strong>{safe_email}</strong> has been opted out of SalesFlow AI outreach.</p>"
@@ -383,7 +412,7 @@ def unsubscribe_page(email: str = ""):
 
 # ── Real Lead Verification & Research Endpoints ───────────────
 
-@app.post("/api/lead/verify")
+@app.post("/api/lead/verify", dependencies=[Depends(require_api_auth)])
 def verify_lead_endpoint(req: VerifyLeadRequest):
     """Verify a lead live on the internet (syntax, 200+ disposable blocklist, Abstract API, phone, DNS/MX, website, Wikipedia, news)."""
     try:
@@ -399,7 +428,7 @@ def verify_lead_endpoint(req: VerifyLeadRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/lead/verify-and-process")
+@app.post("/api/lead/verify-and-process", dependencies=[Depends(require_api_auth)])
 def verify_and_process_lead(req: PipelineRequest, strict: bool = False):
     """Verify a lead live online, reject fakes cleanly, then run AI BANT, DB persistence, and optional real outreach/admin emails."""
     try:
@@ -554,7 +583,7 @@ def verify_and_process_lead(req: PipelineRequest, strict: bool = False):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/digest/send-admin")
+@app.post("/api/digest/send-admin", dependencies=[Depends(require_api_auth)])
 def send_daily_digest_to_admin():
     """Send daily CRM pipeline summary digest to ADMIN_EMAIL (invoked by n8n WF-03 Schedule Trigger)."""
     admin_to = os.getenv("ADMIN_EMAIL", "").strip()
@@ -587,7 +616,7 @@ def send_daily_digest_to_admin():
 
 # ── Research Endpoints ────────────────────────────────────────
 
-@app.post("/api/research")
+@app.post("/api/research", dependencies=[Depends(require_api_auth)])
 def research_prospect(req: ResearchRequest):
     """Research a prospect using real web data + AI."""
     try:
@@ -605,7 +634,7 @@ def research_prospect(req: ResearchRequest):
 
 # ── Qualification Endpoints ───────────────────────────────────
 
-@app.post("/api/qualify")
+@app.post("/api/qualify", dependencies=[Depends(require_api_auth)])
 def qualify_lead(req: QualifyRequest):
     """Qualify a lead using BANT + ICP framework. Auto-saves to CRM."""
     try:
@@ -636,7 +665,7 @@ def qualify_lead(req: QualifyRequest):
 
 # ── Email Endpoints ───────────────────────────────────────────
 
-@app.post("/api/email")
+@app.post("/api/email", dependencies=[Depends(require_api_auth)])
 def generate_email(req: EmailRequest):
     """Generate and optionally send a personalized email."""
     try:
@@ -678,7 +707,7 @@ class LoopOutreachRequest(BaseModel):
     qualification: Optional[Dict[str, Any]] = None
     max_iterations: Optional[int] = 3
 
-@app.post("/api/loop/outreach")
+@app.post("/api/loop/outreach", dependencies=[Depends(require_api_auth)])
 def loop_outreach_optimization(req: LoopOutreachRequest):
     """Execute recursive feedback loop (Plan -> Act -> Evaluate -> Refine) for 10x copy."""
     try:
@@ -692,7 +721,7 @@ def loop_outreach_optimization(req: LoopOutreachRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/loop/qualify")
+@app.post("/api/loop/qualify", dependencies=[Depends(require_api_auth)])
 def loop_qualification_consensus(req: LoopOutreachRequest):
     """Execute 3-pass self-correcting BANT consensus loop."""
     try:
@@ -704,7 +733,7 @@ def loop_qualification_consensus(req: LoopOutreachRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/loop/benchmark")
+@app.get("/api/loop/benchmark", dependencies=[Depends(require_api_auth)])
 def loop_revops_benchmark():
     """Retrieve 10x RevOps parametric simulation benchmark results."""
     try:
@@ -716,7 +745,7 @@ def loop_revops_benchmark():
 
 # ── Meeting Endpoints ─────────────────────────────────────────
 
-@app.post("/api/meeting/schedule")
+@app.post("/api/meeting/schedule", dependencies=[Depends(require_api_auth)])
 def schedule_meeting(req: MeetingRequest):
     """Schedule a meeting + generate agenda + ICS file."""
     try:
@@ -749,7 +778,7 @@ def schedule_meeting(req: MeetingRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/meeting/brief")
+@app.post("/api/meeting/brief", dependencies=[Depends(require_api_auth)])
 def get_pre_meeting_brief(req: MeetingRequest):
     """Get pre-meeting research brief for the sales rep."""
     try:
@@ -763,7 +792,7 @@ def get_pre_meeting_brief(req: MeetingRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/meeting/followup")
+@app.post("/api/meeting/followup", dependencies=[Depends(require_api_auth)])
 def generate_meeting_followup(req: MeetingRequest, meeting_notes: str = ""):
     """Generate post-meeting follow-up email."""
     try:
@@ -779,7 +808,7 @@ def generate_meeting_followup(req: MeetingRequest, meeting_notes: str = ""):
 
 # ── Chat/Objection Endpoints ──────────────────────────────────
 
-@app.post("/api/chat")
+@app.post("/api/chat", dependencies=[Depends(require_api_auth)])
 def chat_with_agent(req: ChatRequest):
     """Conversational objection handling + sales coaching."""
     try:
@@ -797,7 +826,7 @@ def chat_with_agent(req: ChatRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/objection/handle")
+@app.post("/api/objection/handle", dependencies=[Depends(require_api_auth)])
 def handle_objection(req: ObjectionRequest):
     """Get full objection handling playbook."""
     try:
@@ -813,7 +842,7 @@ def handle_objection(req: ObjectionRequest):
 
 # ── Full Pipeline Endpoint ────────────────────────────────────
 
-@app.post("/api/pipeline/full")
+@app.post("/api/pipeline/full", dependencies=[Depends(require_api_auth)])
 def run_full_pipeline(req: PipelineRequest):
     """
     Run the complete multi-agent SDR pipeline:
@@ -937,7 +966,7 @@ def run_full_pipeline(req: PipelineRequest):
 
 # ── CRM Endpoints ─────────────────────────────────────────────
 
-@app.get("/api/leads")
+@app.get("/api/leads", dependencies=[Depends(require_api_auth)])
 def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, limit: int = 50):
     """Get all leads with optional filters."""
     try:
@@ -946,7 +975,7 @@ def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, l
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/leads/{lead_id}")
+@app.get("/api/leads/{lead_id}", dependencies=[Depends(require_api_auth)])
 def get_lead_detail(lead_id: str):
     """Get full lead profile with activities, emails, meetings."""
     result = agents()["crm"].run({"action": "get_lead", "data": {"lead_id": lead_id}})
@@ -954,7 +983,7 @@ def get_lead_detail(lead_id: str):
         raise HTTPException(status_code=404, detail=result.get("message"))
     return result
 
-@app.post("/api/leads")
+@app.post("/api/leads", dependencies=[Depends(require_api_auth)])
 def create_lead(req: AddLeadRequest):
     """Add a new lead to CRM."""
     try:
@@ -965,7 +994,7 @@ def create_lead(req: AddLeadRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.patch("/api/leads/{lead_id}/stage")
+@app.patch("/api/leads/{lead_id}/stage", dependencies=[Depends(require_api_auth)])
 def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest):
     """Update a lead's pipeline stage."""
     result = agents()["crm"].run({
@@ -976,7 +1005,7 @@ def update_lead_stage_endpoint(lead_id: str, req: StageUpdateRequest):
         raise HTTPException(status_code=404, detail=result.get("message"))
     return result
 
-@app.get("/api/pipeline/stats")
+@app.get("/api/pipeline/stats", dependencies=[Depends(require_api_auth)])
 def pipeline_stats():
     """Get pipeline summary stats."""
     try:
@@ -985,7 +1014,7 @@ def pipeline_stats():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/pipeline/report")
+@app.get("/api/pipeline/report", dependencies=[Depends(require_api_auth)])
 def pipeline_report():
     """Get full AI-generated pipeline report."""
     try:
@@ -993,7 +1022,7 @@ def pipeline_report():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/deal-health")
+@app.get("/api/deal-health", dependencies=[Depends(require_api_auth)])
 def get_pipeline_deal_health():
     """Autonomous RevOps pipeline audit and deal-slippage assessment."""
     try:
@@ -1001,12 +1030,12 @@ def get_pipeline_deal_health():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/battlecards")
+@app.get("/api/battlecards", dependencies=[Depends(require_api_auth)])
 def list_battlecards():
     """Get all competitor battlecards and competitive differentiators."""
     return {"competitors": list(BATTLECARDS.keys()), "battlecards": BATTLECARDS}
 
-@app.get("/api/battlecards/{competitor}")
+@app.get("/api/battlecards/{competitor}", dependencies=[Depends(require_api_auth)])
 def get_battlecard_endpoint(competitor: str):
     """Get specific competitor battlecard."""
     card = query_battlecard(competitor)
@@ -1014,12 +1043,12 @@ def get_battlecard_endpoint(competitor: str):
         raise HTTPException(status_code=404, detail=f"No battlecard found for '{competitor}'. Available: {list(BATTLECARDS.keys())}")
     return card
 
-@app.get("/api/roi-calculator")
+@app.get("/api/roi-calculator", dependencies=[Depends(require_api_auth)])
 def get_roi_calculator(team_size: int = 5, current_crm: str = "HubSpot"):
     """Get customized ROI metrics and projected annual savings."""
     return get_roi_summary(team_size=team_size, current_crm=current_crm)
 
-@app.get("/api/pipeline/forecast")
+@app.get("/api/pipeline/forecast", dependencies=[Depends(require_api_auth)])
 def revenue_forecast():
     """Get revenue forecast."""
     try:
@@ -1030,18 +1059,18 @@ def revenue_forecast():
 
 # ── Human-in-the-Loop (HITL) Supervisory Endpoints ─────────────
 
-@app.get("/api/hitl/pending")
+@app.get("/api/hitl/pending", dependencies=[Depends(require_api_auth)])
 def list_pending_approvals():
     """List all AI-generated assets pending human review and sign-off."""
     return {"pending_count": len(get_pending_approvals()), "approvals": get_pending_approvals()}
 
-@app.get("/api/hitl/history")
+@app.get("/api/hitl/history", dependencies=[Depends(require_api_auth)])
 def list_approval_history():
     """List full audit trail of human supervisory approvals and rejections."""
     history = get_approval_history()
     return {"total_decisions": len(history), "history": history}
 
-@app.get("/api/hitl/{token_or_id}")
+@app.get("/api/hitl/{token_or_id}", dependencies=[Depends(require_api_auth)])
 def get_approval_item(token_or_id: str):
     """Retrieve details of a single approval request."""
     item = get_approval_by_token(token_or_id)

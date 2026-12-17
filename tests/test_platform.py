@@ -312,7 +312,7 @@ def test_competitor_battlecards_rag():
     assert "Salesforce" in knowledge
 
 
-def test_human_in_the_loop_supervisory_system():
+def test_human_in_the_loop_supervisory_system(monkeypatch):
     """Verify Human-in-the-Loop (HITL) queue creation, supervisory approval, rejection, and API."""
     from tools import crm_database as crm_module
     from tools.crm_database import (
@@ -321,6 +321,8 @@ def test_human_in_the_loop_supervisory_system():
     )
     from fastapi.testclient import TestClient
     from api_server import app
+
+    monkeypatch.setenv("API_AUTH_TOKEN", "test-api-token-hitl")
 
     original_db_path = crm_module.DB_PATH
     test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-hitl-main-{os.getpid()}.sqlite3")
@@ -364,13 +366,14 @@ def test_human_in_the_loop_supervisory_system():
         assert updated["human_feedback"] == "Adjusted payment schedule"
         assert updated["ai_draft"] == "Final Human-Approved Proposal"
 
-        # 5. Verify FastAPI HITL endpoints
+        # 5. Verify FastAPI HITL endpoints (authenticated)
         client = TestClient(app)
-        resp = client.get("/api/hitl/pending")
+        headers = {"Authorization": "Bearer test-api-token-hitl"}
+        resp = client.get("/api/hitl/pending", headers=headers)
         assert resp.status_code == 200
         assert "pending_count" in resp.json()
 
-        hist_resp = client.get("/api/hitl/history")
+        hist_resp = client.get("/api/hitl/history", headers=headers)
         assert hist_resp.status_code == 200
         assert "total_decisions" in hist_resp.json()
     finally:
@@ -589,13 +592,24 @@ def test_api_hitl_webhook_auth_and_pipeline_routes(monkeypatch):
         }
         monkeypatch.setattr(api_server, "agents", lambda: fake_agents)
 
-        pipe_resp = client.post("/api/pipeline/full", json={
+        unauth_pipe = client.post("/api/pipeline/full", json={
             "full_name": "Sam Rivera",
             "company": "Orbital AI",
-            "role": "VP Sales",
             "email": "sam@orbital.ai",
-            "budget": "$50,000",
         })
+        assert unauth_pipe.status_code == 401
+
+        pipe_resp = client.post(
+            "/api/pipeline/full",
+            headers={"Authorization": "Bearer secret-hitl-token"},
+            json={
+                "full_name": "Sam Rivera",
+                "company": "Orbital AI",
+                "role": "VP Sales",
+                "email": "sam@orbital.ai",
+                "budget": "$50,000",
+            },
+        )
         assert pipe_resp.status_code == 200
         assert pipe_resp.json()["summary"]["bant_score"] == 88
         assert pipe_resp.json()["summary"]["outreach_audit_score"] is not None
@@ -682,8 +696,7 @@ def test_n8n_webhook_qualify_extracts_nested_score(monkeypatch):
     try:
         crm_module.init_database(force=True)
         monkeypatch.setenv("ENVIRONMENT", "development")
-        monkeypatch.delenv("WEBHOOK_HMAC_SECRET", raising=False)
-        monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+        monkeypatch.setenv("WEBHOOK_HMAC_SECRET", "test-n8n-qual-secret")
 
         fake_qual = type("Q", (), {
             "run": staticmethod(lambda d: {"qualification": {"composite_score": 45, "lead_temperature": "Warm"}})
@@ -691,10 +704,14 @@ def test_n8n_webhook_qualify_extracts_nested_score(monkeypatch):
         monkeypatch.setattr(api_server, "agents", lambda: {"qualify": fake_qual})
 
         client = TestClient(api_server.app)
-        resp = client.post("/webhook/n8n", json={
-            "action": "qualify",
-            "data": {"full_name": "Low Fit Lead", "email": "low@example.com", "company": "SmallCo"},
-        })
+        resp = client.post(
+            "/webhook/n8n",
+            headers={"X-Webhook-Secret": "test-n8n-qual-secret"},
+            json={
+                "action": "qualify",
+                "data": {"full_name": "Low Fit Lead", "email": "low@example.com", "company": "SmallCo"},
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()["result"]
         assert body["score"] == 45
@@ -759,10 +776,12 @@ def test_real_lead_verification_blocks_fake_and_saves_verified(monkeypatch):
 
     try:
         crm_module.init_database(force=True)
+        monkeypatch.setenv("API_AUTH_TOKEN", "test-verify-token")
         client = TestClient(api_server.app)
+        headers = {"Authorization": "Bearer test-verify-token"}
 
         # 1. Fake / placeholder lead must be rejected and NOT saved to CRM
-        fake_resp = client.post("/api/lead/verify-and-process", json={
+        fake_resp = client.post("/api/lead/verify-and-process", headers=headers, json={
             "full_name": "Fake User",
             "company": "Nowhere Corp",
             "email": "fake@example.test",
@@ -779,7 +798,7 @@ def test_real_lead_verification_blocks_fake_and_saves_verified(monkeypatch):
         fake_crm = type("C", (), {"run": staticmethod(lambda d: {"status": "success", "lead_id": crm_module.upsert_lead(d["data"])})})()
         monkeypatch.setattr(api_server, "agents", lambda: {"research": fake_research, "qualify": fake_qual, "crm": fake_crm})
 
-        real_resp = client.post("/api/lead/verify-and-process", json={
+        real_resp = client.post("/api/lead/verify-and-process", headers=headers, json={
             "full_name": "Paul Copplestone",
             "company": "Supabase",
             "email": "paul@supabase.com",
@@ -865,9 +884,11 @@ def test_phone_and_abstract_api_verification_and_strict_422(monkeypatch):
     crm_module.DB_PATH = test_db_path
     try:
         crm_module.init_database(force=True)
+        monkeypatch.setenv("API_AUTH_TOKEN", "test-strict-422-token")
         client = TestClient(api_server.app)
         resp = client.post(
             "/api/lead/verify-and-process?strict=true",
+            headers={"Authorization": "Bearer test-strict-422-token"},
             json={"full_name": "Bad Email", "company": "Supabase", "email": "ghost@supabase.com"},
         )
         assert resp.status_code == 422
@@ -942,6 +963,138 @@ def test_cloud_workflow_json_definitions():
             for branches in outs.values():
                 for branch in branches:
                     assert all(edge["node"] in node_names for edge in branch)
+
+
+def test_phase1_api_fail_closed_and_full_route_coverage(monkeypatch):
+    """Verify all /api/* routes require auth, fail closed when unconfigured, and keep /health public."""
+    from fastapi.testclient import TestClient
+    from fastapi.routing import APIRoute
+    import api_server
+
+    # 1. Static check: EVERY /api/* route must carry require_api_auth dependency
+    api_routes = [
+        r for r in api_server.app.routes
+        if isinstance(r, APIRoute) and r.path.startswith("/api/")
+    ]
+    assert len(api_routes) >= 25
+    for route in api_routes:
+        dep_calls = [d.dependency for d in route.dependencies]
+        assert api_server.require_api_auth in dep_calls, f"Missing require_api_auth on {route.methods} {route.path}"
+
+    client = TestClient(api_server.app)
+
+    # 2. Missing secrets + no ALLOW_INSECURE_DEV => fail CLOSED (503), even in development
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("ALLOW_INSECURE_DEV", raising=False)
+    monkeypatch.delenv("API_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("HITL_API_TOKEN", raising=False)
+    monkeypatch.delenv("WEBHOOK_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/leads").status_code == 503
+    assert client.get("/api/pipeline/stats").status_code == 503
+    assert client.post("/api/digest/send-admin").status_code == 503
+    assert client.post("/webhook/n8n", json={"action": "WF-06", "data": {}}).status_code == 503
+
+    # 3. ALLOW_INSECURE_DEV=true is ignored in production (stays fail CLOSED)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("ALLOW_INSECURE_DEV", "true")
+    assert client.get("/api/leads").status_code == 503
+    assert client.post("/webhook/n8n", json={"action": "WF-06", "data": {}}).status_code == 503
+
+    # 4. Configured token rejects missing/wrong token with 401 and allows valid bearer / X-API-Key
+    monkeypatch.setenv("API_AUTH_TOKEN", "strong-prod-token")
+    for path in ("/api/leads", "/api/pipeline/stats", "/api/hitl/pending", "/api/battlecards"):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert client.get(path, headers={"Authorization": "Bearer strong-prod-token"}).status_code == 200
+
+    assert client.post("/api/email", json={"full_name": "A", "company": "B"}).status_code == 401
+    assert client.post("/api/digest/send-admin").status_code == 401
+
+
+def test_phase1_signed_unsubscribe_and_cors_no_wildcard(monkeypatch):
+    """Verify /unsubscribe requires valid HMAC signature and CORS blocks '*' in production."""
+    from fastapi.testclient import TestClient
+    import api_server
+    from tools.email_sender import sign_unsubscribe_email, _wrap_html_template
+
+    monkeypatch.setenv("UNSUBSCRIBE_SECRET", "unsub-secret-key")
+    monkeypatch.setenv("PUBLIC_APP_URL", "https://salesflow.example.com")
+    client = TestClient(api_server.app)
+
+    # Unsigned or tampered unsubscribe must return 403
+    assert client.get("/unsubscribe?email=victim@example.com").status_code == 403
+    assert client.get("/unsubscribe?email=victim@example.com&sig=deadbeef").status_code == 403
+
+    sig = sign_unsubscribe_email("user@company.com")
+    ok_resp = client.get(f"/unsubscribe?email=user@company.com&sig={sig}")
+    assert ok_resp.status_code == 200
+    assert "user@company.com" in ok_resp.text
+
+    wrapped = _wrap_html_template("<p>Hello</p>", "Subject", recipient_email="user@company.com")
+    assert f"sig={sig}" in wrapped
+
+    # CORS wildcard must be stripped in production
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("ALLOW_INSECURE_DEV", "true")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "*,https://app.example.com")
+    origins = api_server._build_allowed_origins()
+    assert "*" not in origins
+    assert "https://app.example.com" in origins
+
+
+def test_phase1_gradio_auth_and_hitl_action_guard(monkeypatch):
+    """Verify Gradio auth helper and handle_hitl_action / create_test_hitl_item fail closed without valid token."""
+    import gradio_app
+    from tools import crm_database as crm_module
+
+    # Public when GRADIO_AUTH unset; timing-safe callable when set
+    monkeypatch.delenv("GRADIO_AUTH", raising=False)
+    monkeypatch.delenv("GRADIO_USERNAME", raising=False)
+    monkeypatch.delenv("GRADIO_PASSWORD", raising=False)
+    assert gradio_app.resolve_gradio_auth() is None
+
+    monkeypatch.setenv("GRADIO_AUTH", "admin:s3cr3t-pass")
+    checker = gradio_app.resolve_gradio_auth()
+    assert callable(checker)
+    assert checker("admin", "s3cr3t-pass") is True
+    assert checker("admin", "wrong") is False
+    assert checker("other", "s3cr3t-pass") is False
+
+    # handle_hitl_action must block before touching process_approval_decision
+    called = []
+    monkeypatch.setattr(gradio_app, "process_approval_decision", lambda **kw: called.append(kw) or {"success": True})
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-hitl-guard-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("API_AUTH_TOKEN", "top-secret-hitl")
+        monkeypatch.delenv("HITL_ADMIN_PIN", raising=False)
+        monkeypatch.delenv("HITL_API_TOKEN", raising=False)
+
+        blocked = gradio_app.handle_hitl_action("HITL-AUTH-FAKE", "approve", "ok", "", "Reviewer", auth_token="")
+        assert "Action Blocked" in blocked[0]
+        assert called == []
+
+        wrong = gradio_app.handle_hitl_action("HITL-AUTH-FAKE", "approve", "ok", "", "Reviewer", auth_token="bad-pin")
+        assert "Action Blocked" in wrong[0]
+        assert called == []
+
+        seed_blocked = gradio_app.create_test_hitl_item(auth_token="top-secret-hitl")
+        assert "disabled in production" in seed_blocked[0]
+
+        allowed = gradio_app.handle_hitl_action("HITL-AUTH-FAKE", "approve", "ok", "", "Reviewer", auth_token="top-secret-hitl")
+        assert len(called) == 1
+        assert "Action Blocked" not in allowed[0]
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
 
 
 

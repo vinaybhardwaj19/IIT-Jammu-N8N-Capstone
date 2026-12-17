@@ -17,6 +17,7 @@ import os
 import sys
 import re
 import json
+import hmac
 import hashlib
 import difflib
 from html import escape
@@ -92,6 +93,65 @@ def get_public_app_url() -> str:
         if val:
             return val if val.startswith(("http://", "https://")) else f"https://{val}"
     return ""
+
+
+def _is_production() -> bool:
+    return os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
+
+
+def _allow_insecure_dev() -> bool:
+    """Allow unauthenticated local dev actions only when ALLOW_INSECURE_DEV=true outside production."""
+    if _is_production():
+        return False
+    return os.getenv("ALLOW_INSECURE_DEV", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def resolve_gradio_auth():
+    """Return timing-safe Gradio auth callback when GRADIO_AUTH or GRADIO_USERNAME/PASSWORD is configured; else None."""
+    pairs: Dict[str, str] = {}
+    raw = (os.getenv("GRADIO_AUTH") or "").strip()
+    if raw:
+        for entry in re.split(r"[,;\n]+", raw):
+            entry = entry.strip()
+            if ":" in entry:
+                user, pw = entry.split(":", 1)
+                if user.strip() and pw:
+                    pairs[user.strip()] = pw
+    env_user = (os.getenv("GRADIO_USERNAME") or "").strip()
+    env_pass = os.getenv("GRADIO_PASSWORD") or ""
+    if env_user and env_pass:
+        pairs[env_user] = env_pass
+    if not pairs:
+        return None
+
+    def _check_credentials(username: str, password: str) -> bool:
+        expected_pw = pairs.get((username or "").strip())
+        if expected_pw is None:
+            return False
+        return hmac.compare_digest(password or "", expected_pw)
+
+    return _check_credentials
+
+
+def verify_hitl_ui_auth(auth_token: str = "") -> Tuple[bool, str]:
+    """Verify supervisor token before executing HITL approval/rejection/seeding (fail closed)."""
+    configured = [
+        val
+        for val in (
+            (os.getenv("HITL_ADMIN_PIN") or "").strip(),
+            (os.getenv("API_AUTH_TOKEN") or "").strip(),
+            (os.getenv("HITL_API_TOKEN") or "").strip(),
+        )
+        if val
+    ]
+    if not configured:
+        if _allow_insecure_dev():
+            return True, ""
+        return False, "HITL authorization token is not configured on server (set API_AUTH_TOKEN or HITL_ADMIN_PIN)."
+    supplied = (auth_token or "").strip()
+    if supplied and any(hmac.compare_digest(supplied, expected) for expected in configured):
+        return True, ""
+    return False, "Unauthorized: valid Supervisor Auth Token (API_AUTH_TOKEN or HITL_ADMIN_PIN) is required."
 
 
 # ── N8N Workflow files path ────────────────────────────────────
@@ -7497,7 +7557,21 @@ def load_approval_details(choice_str):
     )
 
 
-def handle_hitl_action(token, action, feedback, edited_text, reviewer_name):
+def handle_hitl_action(token, action, feedback, edited_text, reviewer_name, auth_token=""):
+    auth_ok, auth_err = verify_hitl_ui_auth(auth_token)
+    if not auth_ok:
+        status_html = f"<div style='background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:12px 16px; color:#b91c1c; font-size:13px;'><b>Action Blocked:</b> {escape(auth_err)}</div>"
+        choices = get_pending_approval_choices()
+        val = choices[0] if choices else None
+        dt = load_approval_details(val)
+        return (
+            status_html,
+            get_hitl_metrics_html(),
+            generate_hitl_history_html(),
+            gr.update(choices=choices, value=val),
+            dt[0], dt[1], dt[2], dt[3], dt[4], dt[5], dt[6]
+        )
+
     if not token:
         status_html = "<div style='background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:12px 16px; color:#b91c1c; font-size:13px;'><b>Action Blocked:</b> Please select an approval request from the queue before taking action.</div>"
         choices = get_pending_approval_choices()
@@ -7662,7 +7736,32 @@ def generate_hitl_history_html() -> str:
     """
 
 
-def create_test_hitl_item():
+def create_test_hitl_item(auth_token=""):
+    if _is_production():
+        status_html = "<div style='background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:12px 16px; color:#b91c1c; font-size:13px;'><b>Action Blocked:</b> Sample HITL seeding is disabled in production.</div>"
+        choices = get_pending_approval_choices()
+        val = choices[0] if choices else None
+        dt = load_approval_details(val)
+        return (
+            status_html,
+            get_hitl_metrics_html(),
+            generate_hitl_history_html(),
+            gr.update(choices=choices, value=val),
+            dt[0], dt[1], dt[2], dt[3], dt[4], dt[5], dt[6]
+        )
+    auth_ok, auth_err = verify_hitl_ui_auth(auth_token)
+    if not auth_ok:
+        status_html = f"<div style='background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:12px 16px; color:#b91c1c; font-size:13px;'><b>Action Blocked:</b> {escape(auth_err)}</div>"
+        choices = get_pending_approval_choices()
+        val = choices[0] if choices else None
+        dt = load_approval_details(val)
+        return (
+            status_html,
+            get_hitl_metrics_html(),
+            generate_hitl_history_html(),
+            gr.update(choices=choices, value=val),
+            dt[0], dt[1], dt[2], dt[3], dt[4], dt[5], dt[6]
+        )
     import random
     samples = [
         {
@@ -8637,6 +8736,11 @@ def build_gradio_app():
                                         value="Verified standard enterprise terms and commercial scope. Approved for dispatch.",
                                         placeholder="Enter feedback for SDR agent RLHF or approval rationale..."
                                     )
+                                    hitl_auth_token = gr.Textbox(
+                                        type="password",
+                                        label="Supervisor Auth Token",
+                                        placeholder="API_AUTH_TOKEN or HITL_ADMIN_PIN"
+                                    )
 
                                 with gr.Row():
                                     hitl_approve_btn = gr.Button("🚀 Approve & Dispatch", variant="primary", scale=2)
@@ -8704,24 +8808,25 @@ def build_gradio_app():
 
                         hitl_seed_btn.click(
                             create_test_hitl_item,
+                            inputs=[hitl_auth_token],
                             outputs=[hitl_status_msg, hitl_metrics_box, hitl_history_table, hitl_selector, hitl_token_holder, hitl_meta_card, hitl_draft_view, hitl_orig_draft, hitl_edit_box, hitl_diff_view, hitl_feedback_input]
                         )
 
                         hitl_approve_btn.click(
-                            lambda tok, fb, ed, rev: handle_hitl_action(tok, "approve", fb, ed, rev),
-                            inputs=[hitl_token_holder, hitl_feedback_input, hitl_edit_box, hitl_reviewer],
+                            lambda tok, fb, ed, rev, auth_tok: handle_hitl_action(tok, "approve", fb, ed, rev, auth_tok),
+                            inputs=[hitl_token_holder, hitl_feedback_input, hitl_edit_box, hitl_reviewer, hitl_auth_token],
                             outputs=[hitl_status_msg, hitl_metrics_box, hitl_history_table, hitl_selector, hitl_token_holder, hitl_meta_card, hitl_draft_view, hitl_orig_draft, hitl_edit_box, hitl_diff_view, hitl_feedback_input]
                         )
 
                         hitl_edit_approve_btn.click(
-                            lambda tok, fb, ed, rev: handle_hitl_action(tok, "edit", fb, ed, rev),
-                            inputs=[hitl_token_holder, hitl_feedback_input, hitl_edit_box, hitl_reviewer],
+                            lambda tok, fb, ed, rev, auth_tok: handle_hitl_action(tok, "edit", fb, ed, rev, auth_tok),
+                            inputs=[hitl_token_holder, hitl_feedback_input, hitl_edit_box, hitl_reviewer, hitl_auth_token],
                             outputs=[hitl_status_msg, hitl_metrics_box, hitl_history_table, hitl_selector, hitl_token_holder, hitl_meta_card, hitl_draft_view, hitl_orig_draft, hitl_edit_box, hitl_diff_view, hitl_feedback_input]
                         )
 
                         hitl_reject_btn.click(
-                            lambda tok, fb, ed, rev: handle_hitl_action(tok, "reject", fb, ed, rev),
-                            inputs=[hitl_token_holder, hitl_feedback_input, hitl_edit_box, hitl_reviewer],
+                            lambda tok, fb, ed, rev, auth_tok: handle_hitl_action(tok, "reject", fb, ed, rev, auth_tok),
+                            inputs=[hitl_token_holder, hitl_feedback_input, hitl_edit_box, hitl_reviewer, hitl_auth_token],
                             outputs=[hitl_status_msg, hitl_metrics_box, hitl_history_table, hitl_selector, hitl_token_holder, hitl_meta_card, hitl_draft_view, hitl_orig_draft, hitl_edit_box, hitl_diff_view, hitl_feedback_input]
                         )
 
@@ -10077,6 +10182,7 @@ if __name__ == "__main__":
         theme=THEME,
         css=CSS,
         head=HEAD,
+        auth=resolve_gradio_auth(),
         share=share,
         show_error=True,
     )

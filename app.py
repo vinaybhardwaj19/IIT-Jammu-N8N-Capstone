@@ -36,10 +36,11 @@ sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents", "src"))
 
 # Import API server and Gradio UI builder
 from api_server import app as fastapi_app
-from gradio_app import build_gradio_app, THEME, CSS, HEAD
+from gradio_app import build_gradio_app, THEME, CSS, HEAD, resolve_gradio_auth
 
 # Build Gradio Blocks demo
 demo = build_gradio_app()
+gradio_auth = resolve_gradio_auth()
 
 # Mount Gradio Dashboard onto FastAPI root application
 # This exposes the UI at '/' and keeps all FastAPI endpoints (/docs, /health, /api/*, /webhook/*)
@@ -50,6 +51,7 @@ app = gr.mount_gradio_app(
     theme=THEME,
     css=CSS,
     head=HEAD,
+    auth=gradio_auth,
     allowed_paths=[
         os.path.join(ROOT, "screenshots"),
         os.path.join(ROOT, "Tab1_SalesFlow_N8N"),
@@ -68,6 +70,7 @@ if __name__ == "__main__":
             server_name="0.0.0.0",
             server_port=port,
             share=True,
+            auth=gradio_auth,
             allowed_paths=[os.path.join(ROOT, "screenshots")]
         )
     else:

@@ -10,6 +10,8 @@ Real SMTP email sending with:
 - Batch sending with rate limiting
 """
 
+import hashlib
+import hmac
 import html
 import os
 import re
@@ -568,13 +570,47 @@ def _sanitize_email_html_body(body: str) -> str:
     return cleaned
 
 
+def _get_unsubscribe_secret() -> str:
+    """Resolve HMAC signing secret for public /unsubscribe links."""
+    return (
+        os.getenv("UNSUBSCRIBE_SECRET")
+        or os.getenv("WEBHOOK_HMAC_SECRET")
+        or os.getenv("API_AUTH_TOKEN")
+        or ""
+    ).strip()
+
+
+def sign_unsubscribe_email(email: str) -> str:
+    """Return an HMAC-SHA256 hex signature for an opt-out email address, or '' if unconfigured."""
+    secret = _get_unsubscribe_secret()
+    normalized = (email or "").strip().lower()
+    if not secret or not normalized:
+        return ""
+    return hmac.new(secret.encode("utf-8"), normalized.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_unsubscribe_signature(email: str, sig: str) -> bool:
+    """Verify HMAC-SHA256 signature for /unsubscribe requests (fail-closed)."""
+    normalized = (email or "").strip().lower()
+    candidate = (sig or "").strip().lower()
+    expected = sign_unsubscribe_email(normalized)
+    if not expected or not candidate:
+        return False
+    return hmac.compare_digest(candidate, expected)
+
+
 def _wrap_html_template(body: str, subject: str, recipient_email: str = "") -> str:
     """Wrap email body in a clean, professional HTML template with compliance footer."""
     from urllib.parse import quote_plus
     safe_subject = html.escape(str(subject), quote=True)
     safe_body = _sanitize_email_html_body(body)
     base_url = (os.getenv("PUBLIC_APP_URL") or "").rstrip("/")
-    unsub_url = f"{base_url}/unsubscribe?email={quote_plus(recipient_email)}" if base_url and recipient_email else "#unsubscribe"
+    sig = sign_unsubscribe_email(recipient_email) if recipient_email else ""
+    unsub_url = (
+        f"{base_url}/unsubscribe?email={quote_plus(recipient_email)}&sig={quote_plus(sig)}"
+        if base_url and recipient_email and sig
+        else "#unsubscribe"
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
