@@ -66,6 +66,7 @@ from tools.crm_database import (
     create_approval_request, seed_default_hitl_queue, get_approval_by_token,
     consume_rate_limit, probe_primary_postgres, record_unsubscribe,
     is_email_unsubscribed, get_unsubscribed_emails, get_recent_activities,
+    estimate_deal_amount,
 )
 from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
@@ -245,6 +246,7 @@ def get_resume():
 def get_explainer():
     return FileResponse(os.path.join(ROOT, "STUDENT_EXPLAINER.html"))
 
+@app.get("/", response_class=FileResponse)
 @app.get("/stitch", response_class=FileResponse)
 def get_stitch_ui():
     """Serve the live Google Stitch Graphite & Emerald Revenue Workbench."""
@@ -1112,6 +1114,18 @@ def revenue_forecast():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/knowledge/search", dependencies=[Depends(require_api_auth)])
+def search_knowledge_endpoint(q: str = ""):
+    """Search the RAG Sales Knowledge Base (case studies, battlecards, playbooks)."""
+    query = (q or "").strip()
+    if not query:
+        return {"query": "", "results": [], "count": 0}
+    res = search_sales_knowledge(query)
+    if isinstance(res, dict):
+        return {"query": query, **res}
+    return {"query": query, "results": res, "count": len(res) if hasattr(res, "__len__") else 0}
+
+
 @app.get("/api/audit", dependencies=[Depends(require_api_auth)])
 def audit_trail(limit: int = 50):
     """Return recent persisted CRM activities, opt-out count, and DB backend status."""
@@ -1131,19 +1145,44 @@ def audit_trail(limit: int = 50):
 
 @app.get("/api/metrics", dependencies=[Depends(require_api_auth)])
 def platform_metrics():
-    """Aggregate pipeline KPIs, HITL queue metrics, email relay health, and DB SRE state."""
+    """Aggregate live pipeline KPIs, real dollar value buckets, HITL queue metrics, email relay health, and DB SRE state."""
     try:
         stats = get_pipeline_stats()
+        all_leads = get_all_leads(limit=1000)
         pending = get_pending_approvals()
         history = get_approval_history()
         dnc_set = get_unsubscribed_emails()
         smtp = get_smtp_status()
         db_info = get_db_backend_info()
+
+        total_val = 0.0
+        low_val = moderate_val = high_val = 0.0
+        low_cnt = moderate_cnt = high_cnt = 0
+        for ld in all_leads:
+            amt = estimate_deal_amount(ld.get("estimated_deal_size")) or estimate_deal_amount(ld.get("budget")) or 25000.0
+            total_val += amt
+            score = int(ld.get("composite_score") or 0)
+            if score >= 75:
+                low_cnt += 1
+                low_val += amt
+            elif score >= 45:
+                moderate_cnt += 1
+                moderate_val += amt
+            else:
+                high_cnt += 1
+                high_val += amt
+
         approved_cnt = sum(1 for h in history if "approved" in str(h.get("status", "")).lower())
         rejected_cnt = sum(1 for h in history if "rejected" in str(h.get("status", "")).lower())
         total_decided = approved_cnt + rejected_cnt
         return {
             "pipeline": stats,
+            "pipeline_value_usd": round(total_val),
+            "deal_health_buckets": {
+                "low_risk": {"count": low_cnt, "value_usd": round(low_val)},
+                "moderate_risk": {"count": moderate_cnt, "value_usd": round(moderate_val)},
+                "high_risk": {"count": high_cnt, "value_usd": round(high_val)},
+            },
             "hitl": {
                 "pending_count": len(pending),
                 "total_decisions": total_decided,
@@ -1162,16 +1201,42 @@ def platform_metrics():
 
 @app.get("/api/workflows", dependencies=[Depends(require_api_auth)])
 def list_workflows():
-    """List Tab 1 n8n workflows metadata for Stitch UI & integrations."""
-    workflows = [
-        {"id": "WF-01", "name": "Lead Capture & Registration", "endpoint": "/webhook/n8n", "file": "01_lead_capture_workflow.json", "description": "Normalize payload, verify email/domain, deduplicate & commit CRM record."},
-        {"id": "WF-02", "name": "Lead Scoring & BANT Qualification", "endpoint": "/webhook/n8n", "file": "02_lead_qualification_ai_workflow.json", "description": "Run AI BANT scoring (Budget/Authority/Need/Timeline) & temperature routing."},
-        {"id": "WF-03", "name": "Sales Rep Assignment & CRM Update", "endpoint": "/webhook/n8n", "file": "03_crm_update_routing_workflow.json", "description": "Route qualified leads to AE/SDR owner & sync stage transitions."},
-        {"id": "WF-04", "name": "Automated Follow-ups & Scheduler", "endpoint": "/webhook/n8n", "file": "04_automated_followup_workflow.json", "description": "5-touch cadence generation, opt-out guard, and calendar prep."},
-        {"id": "WF-05", "name": "Proposal Generation & HITL Approval", "endpoint": "/webhook/n8n", "file": "05_proposal_hitl_approval_workflow.json", "description": "Generate commercial proposal & enqueue cryptographic HITL review token."},
-        {"id": "WF-06", "name": "Sales Dashboard & Weekly Analytics", "endpoint": "/webhook/n8n", "file": "06_sales_dashboard_analytics_workflow.json", "description": "Aggregate pipeline velocity, deal health & RevOps telemetry."},
+    """List Tab 1 n8n workflows metadata with live JSON node counts for Stitch UI & integrations."""
+    specs = [
+        ("WF-01", "Lead Capture & Registration", "POST /webhook/capture-lead", "01_lead_capture_registration.json", "Instant intake, schema normalization, CRM commit & welcome dispatch."),
+        ("WF-02", "Lead Scoring & BANT Qualification", "POST /webhook/qualify-lead", "02_ai_lead_scoring_qualification.json", "100-point algorithmic BANT evaluation & win probability routing."),
+        ("WF-03", "Sales Rep Assignment & CRM Update", "POST /webhook/assign-rep", "03_sales_rep_assignment_crm.json", "Territory load balancing & instant PostgreSQL owner mutation."),
+        ("WF-04", "Automated Follow-ups & Scheduler", "Cron Every 8h", "04_automated_followup_meeting_scheduler.json", "5-touch cadence sequencing & Argon multi-timezone calendar sync."),
+        ("WF-05", "Proposal Generation & HITL Approval", "POST /webhook/generate-proposal", "05_proposal_generation_human_approval.json", "Commercial SLA drafting routed through cryptographic HITL gate."),
+        ("WF-06", "Sales Dashboard & Weekly Analytics", "Cron Mon 08:00", "06_sales_dashboard_analytics_report.json", "Executive pipeline digest, slippage alerts & ARR forecast."),
     ]
-    return {"workflows": workflows, "count": len(workflows)}
+    wf_dir = os.path.join(ROOT, "Tab1_SalesFlow_N8N", "workflows")
+    workflows = []
+    total_nodes = 0
+    for wid, name, ep, fname, desc in specs:
+        fpath = os.path.join(wf_dir, fname)
+        nodes_meta = []
+        if os.path.isfile(fpath):
+            try:
+                raw = json.load(open(fpath, "r", encoding="utf-8"))
+                nodes_meta = [
+                    {"name": n.get("name", "Node"), "type": str(n.get("type", "")).split(".")[-1]}
+                    for n in (raw.get("nodes") or [])
+                ]
+            except Exception:
+                nodes_meta = []
+        ncount = len(nodes_meta)
+        total_nodes += ncount
+        workflows.append({
+            "id": wid,
+            "name": name,
+            "endpoint": ep,
+            "file": fname,
+            "description": desc,
+            "node_count": ncount,
+            "nodes": nodes_meta[:8],
+        })
+    return {"workflows": workflows, "count": len(workflows), "total_nodes": total_nodes}
 
 
 @app.post("/api/workflows/run", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])

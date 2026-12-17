@@ -42,12 +42,11 @@ from gradio_app import build_gradio_app, THEME, CSS, HEAD, resolve_gradio_auth
 demo = build_gradio_app()
 gradio_auth = resolve_gradio_auth()
 
-# Mount Gradio Dashboard onto FastAPI root application
-# This exposes the UI at '/' and keeps all FastAPI endpoints (/docs, /health, /api/*, /webhook/*)
+# Mount Gradio Classic Dashboard at /classic while Stitch Graphite & Emerald Workbench serves at / and /stitch
 app = gr.mount_gradio_app(
     fastapi_app,
     demo,
-    path="/",
+    path="/classic",
     theme=THEME,
     css=CSS,
     head=HEAD,

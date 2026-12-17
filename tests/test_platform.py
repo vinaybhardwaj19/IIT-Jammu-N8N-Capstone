@@ -1617,11 +1617,21 @@ def test_sales_reliability_apps_script_dnc_copy_and_stitch_endpoints(monkeypatch
 
         metrics = client.get("/api/metrics", headers=headers)
         assert metrics.status_code == 200
-        assert metrics.json()["compliance"]["unsubscribed_count"] == 1
+        m_json = metrics.json()
+        assert m_json["compliance"]["unsubscribed_count"] == 1
+        assert "pipeline_value_usd" in m_json
+        assert "deal_health_buckets" in m_json
+
+        assert client.get("/api/knowledge/search?q=HubSpot").status_code == 401
+        kb = client.get("/api/knowledge/search?q=HubSpot", headers=headers)
+        assert kb.status_code == 200
 
         wfs = client.get("/api/workflows", headers=headers)
         assert wfs.status_code == 200
-        assert wfs.json()["count"] == 6
+        w_json = wfs.json()
+        assert w_json["count"] == 6
+        assert w_json["total_nodes"] > 0
+        assert len(w_json["workflows"][0]["nodes"]) > 0
 
         wf_run = client.post("/api/workflows/run", headers=headers, json={
             "workflow_id": "WF-01",
@@ -1631,9 +1641,12 @@ def test_sales_reliability_apps_script_dnc_copy_and_stitch_endpoints(monkeypatch
         assert wf_run.json()["status"] == "processed"
 
         unified_client = TestClient(unified_app.app)
+        root_page = unified_client.get("/")
+        assert root_page.status_code == 200
+        assert "SalesFlow AI — Graphite" in root_page.text
         stitch_page = unified_client.get("/stitch")
         assert stitch_page.status_code == 200
-        assert "SalesFlow AI — Graphite" in stitch_page.text
+        assert "Ingestion &amp; 4-Layer Verification Gateway" in stitch_page.text
     finally:
         crm_module.DB_PATH = original_db_path
         if os.path.exists(test_db_path):
