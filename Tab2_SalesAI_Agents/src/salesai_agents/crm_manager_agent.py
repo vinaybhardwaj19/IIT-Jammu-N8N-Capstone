@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
-try:
+if __package__ and "." in __package__:
     from .base import BaseAgent, call_ai
     from ..tools.crm_database import (
         upsert_lead, update_lead_stage, get_lead, get_all_leads,
@@ -17,7 +17,7 @@ try:
         get_emails_for_lead, log_activity, get_activities, save_meeting,
         get_meetings, log_objection, mark_email_sent, estimate_deal_amount
     )
-except (ImportError, ValueError):
+else:
     from salesai_agents.base import BaseAgent, call_ai
     from tools.crm_database import (
         upsert_lead, update_lead_stage, get_lead, get_all_leads,

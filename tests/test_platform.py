@@ -1392,6 +1392,133 @@ def test_phase4_container_hardening():
     assert "/webhook/*" in dc
 
 
+def test_sre_graceful_db_fallback_and_auto_recovery(monkeypatch):
+    """Verify Cloud SRE circuit breaker + SQLite WAL fallback + credential scrubbing + forced probe recovery."""
+    import psycopg2.pool as pg_pool
+    from fastapi.testclient import TestClient
+    import api_server
+    from tools import crm_database as crm_module
+
+    # Point to default DB_PATH so is_postgres_active() returns True when DATABASE_URL is postgresql://
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:supersecretpw@bad-supabase.example:5432/postgres")
+    crm_module._PG_POOLS.clear()
+    crm_module._mark_pg_healthy()
+
+    connect_attempts = {"count": 0}
+    healthy = {"ok": False}
+
+    class FakeHealthyConn:
+        closed = 0
+        status = 0
+        def cursor(self):
+            class _C:
+                description = [("count",)]
+                def execute(self, *a, **kw): return self
+                def fetchone(self): return (1,)
+                def fetchall(self): return [(1,)]
+            return _C()
+        def commit(self): pass
+        def rollback(self): pass
+
+    class FailingOrRecoveringPool:
+        closed = False
+        def __init__(self, **kw):
+            pass
+        def getconn(self):
+            connect_attempts["count"] += 1
+            if not healthy["ok"]:
+                raise RuntimeError("could not connect to postgresql://postgres:supersecretpw@bad-supabase.example:5432/postgres")
+            return FakeHealthyConn()
+        def putconn(self, conn, close=False): pass
+        def closeall(self): pass
+
+    monkeypatch.setattr(pg_pool, "ThreadedConnectionPool", FailingOrRecoveringPool)
+    monkeypatch.setenv("PG_RETRY_COOLDOWN_SEC", "60")
+
+    try:
+        # 1. Failover to SQLite WAL cleanly; /health stays 200 degraded & never leaks secretpw
+        client = TestClient(api_server.app)
+        r1 = client.get("/health")
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["status"] == "degraded"
+        assert b1["database_fallback_active"] is True
+        assert b1["database_status"] == "reconnecting"
+        assert "supersecretpw" not in b1["database_error"]
+        assert "postgresql://***@" in b1["database_error"]
+
+        # 2. Circuit breaker skips extra Postgres calls during cooldown
+        attempts_after_first = connect_attempts["count"]
+        r2 = client.get("/health")
+        assert r2.status_code == 200
+        assert connect_attempts["count"] == attempts_after_first
+
+        # 3. Once Postgres recovers, probe_primary_postgres(force=True) switches back to Supabase PostgreSQL
+        healthy["ok"] = True
+        recovered = crm_module.probe_primary_postgres(force=True)
+        assert recovered["status"] == "connected"
+        assert recovered["backend"] == "Supabase PostgreSQL"
+
+        r3 = client.get("/health")
+        assert r3.status_code == 200
+        assert r3.json()["status"] == "healthy"
+        assert r3.json()["database_backend"] == "Supabase PostgreSQL"
+    finally:
+        crm_module._PG_POOLS.clear()
+        crm_module._mark_pg_healthy()
+        crm_module._db_initialized = False
+
+
+def test_crm_directory_lookup_xss_escape_and_safe_csv_export():
+    """Verify optimized CRM directory filtering, XSS escaping, and CSV formula-injection neutralization."""
+    import csv
+    import gradio_app
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-crm-dir-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        crm_module.upsert_lead({
+            "lead_id": "LEAD-DIR-1",
+            "full_name": "=HYPERLINK(\"http://evil\")",
+            "company": "<script>alert(9)</script>",
+            "email": "cto@acme-cloud.io",
+            "pipeline_stage": "Qualified",
+            "lead_temperature": "Hot",
+            "composite_score": 92,
+            "estimated_deal_size": "$80,000",
+        })
+        crm_module.upsert_lead({
+            "lead_id": "LEAD-DIR-2",
+            "full_name": "Low Score Lead",
+            "company": "Small Shop",
+            "email": "info@small.example",
+            "pipeline_stage": "New Lead",
+            "lead_temperature": "Cold",
+            "composite_score": 30,
+        })
+
+        hits = gradio_app.filter_crm_leads(search_q="acme-cloud", stage_filter="Qualified", temp_filter="Hot", min_bant=80)
+        assert len(hits) == 1
+        assert hits[0]["lead_id"] == "LEAD-DIR-1"
+
+        table_html = gradio_app.render_crm_directory_html(search_q="acme-cloud")
+        assert "<script>" not in table_html
+        assert "&lt;script&gt;alert(9)&lt;/script&gt;" in table_html
+
+        csv_path = gradio_app.export_crm_directory_csv(search_q="acme-cloud")
+        with open(csv_path, "r", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        assert len(rows) == 1
+        assert rows[0]["full_name"].startswith("'=HYPERLINK")
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
 
 
 

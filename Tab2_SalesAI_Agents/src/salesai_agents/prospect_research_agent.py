@@ -7,10 +7,10 @@ with AI-generated insights for maximum accuracy.
 """
 
 import json
-try:
+if __package__ and "." in __package__:
     from .base import BaseAgent
     from ..tools.web_research import enrich_lead
-except (ImportError, ValueError):
+else:
     try:
         from salesai_agents.base import BaseAgent
         from tools.web_research import enrich_lead

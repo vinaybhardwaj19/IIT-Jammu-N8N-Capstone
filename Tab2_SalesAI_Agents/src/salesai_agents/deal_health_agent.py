@@ -9,18 +9,15 @@ import json
 from datetime import datetime
 from typing import Dict, Any, List
 
-try:
+if __package__ and "." in __package__:
     from .base import BaseAgent
-except (ImportError, ValueError):
+    from ..tools.crm_database import get_all_leads, get_activities, get_connection
+else:
     try:
         from salesai_agents.base import BaseAgent
     except ImportError:
         from base import BaseAgent
-
-try:
     from tools.crm_database import get_all_leads, get_activities, get_connection
-except ImportError:
-    from ..tools.crm_database import get_all_leads, get_activities, get_connection
 
 
 class DealHealthAgent(BaseAgent):

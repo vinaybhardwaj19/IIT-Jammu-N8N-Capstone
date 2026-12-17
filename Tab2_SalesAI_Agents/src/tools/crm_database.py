@@ -32,8 +32,66 @@ _SERIAL_ID_TABLES = (
     "rate_limit_events",
 )
 
-_PG_POOL_LOCK = threading.Lock()
+_PG_POOL_LOCK = threading.RLock()
 _PG_POOLS: Dict[str, Any] = {}
+
+_PG_STATE_LOCK = threading.RLock()
+_pg_circuit_open_until = 0.0
+_pg_last_error = ""
+_pg_recovery_active = False
+
+
+def _sanitize_db_error(exc: Exception) -> str:
+    """Strip any URL credentials from database exception messages."""
+    msg = str(exc or "").strip()
+    msg = re.sub(r"postgres(?:ql)?://[^@\s]+@", "postgresql://***@", msg, flags=re.IGNORECASE)
+    return msg.splitlines()[0][:240] if msg else type(exc).__name__
+
+
+def _get_pg_cooldown_sec() -> float:
+    try:
+        return max(1.0, float(os.getenv("PG_RETRY_COOLDOWN_SEC", "15")))
+    except ValueError:
+        return 15.0
+
+
+def _reset_pg_pool(dsn: str) -> None:
+    """Close and evict a cached PostgreSQL pool after connection failure or forced probe."""
+    with _PG_POOL_LOCK:
+        pool_obj = _PG_POOLS.pop(dsn, None)
+    if pool_obj is not None:
+        try:
+            pool_obj.closeall()
+        except Exception:
+            pass
+
+
+def _mark_pg_failure(dsn: str, exc: Exception) -> None:
+    global _pg_circuit_open_until, _pg_last_error, _pg_recovery_active
+    with _PG_STATE_LOCK:
+        _pg_circuit_open_until = time.time() + _get_pg_cooldown_sec()
+        _pg_last_error = _sanitize_db_error(exc)
+        _pg_recovery_active = True
+    _reset_pg_pool(dsn)
+
+
+def _mark_pg_healthy() -> None:
+    global _pg_circuit_open_until, _pg_last_error, _pg_recovery_active
+    with _PG_STATE_LOCK:
+        _pg_circuit_open_until = 0.0
+        _pg_last_error = ""
+        _pg_recovery_active = False
+
+
+def _sqlite_wal_connect():
+    conn = sqlite3.connect(DB_PATH, timeout=60.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=60000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA cache_size=-64000")
+    return conn
 
 
 def _get_pg_pool(dsn: str):
@@ -137,21 +195,44 @@ def is_postgres_active() -> bool:
 
 
 def get_db_backend_info() -> Dict[str, Any]:
-    """Return non-sensitive metadata describing the active CRM database backend."""
+    """Return non-sensitive metadata describing the active CRM database backend and SRE health."""
     if is_postgres_active():
         raw_url = _get_postgres_url()
         host_part = raw_url.split("@", 1)[-1].split("/", 1)[0] if "@" in raw_url else "supabase-postgres"
+        with _PG_STATE_LOCK:
+            recovering = _pg_recovery_active
+            last_err = _pg_last_error
+            open_until = _pg_circuit_open_until
+        if recovering:
+            return {
+                "backend": "SQLite WAL (Postgres Recovering)",
+                "mode": "sqlite_fallback",
+                "status": "reconnecting",
+                "is_postgres": False,
+                "configured_postgres": True,
+                "target": host_part,
+                "retry_in_sec": max(0, int(round(open_until - time.time()))),
+                "pg_error": last_err,
+            }
         return {
             "backend": "Supabase PostgreSQL",
             "mode": "postgres",
+            "status": "connected",
             "is_postgres": True,
+            "configured_postgres": True,
             "target": host_part,
+            "retry_in_sec": 0,
+            "pg_error": "",
         }
     return {
         "backend": "SQLite WAL",
         "mode": "sqlite",
+        "status": "local",
         "is_postgres": False,
+        "configured_postgres": False,
         "target": os.path.basename(DB_PATH),
+        "retry_in_sec": 0,
+        "pg_error": "",
     }
 
 
@@ -298,18 +379,52 @@ class _PgConnectionAdapter:
                 pass
 
 
-def get_connection():
-    """Acquire a thread-safe database connection (Supabase PostgreSQL in cloud or SQLite WAL locally)."""
+def get_connection(allow_fallback: bool = True):
+    """Acquire a thread-safe database connection with SRE circuit breaker & SQLite WAL graceful fallback."""
     if is_postgres_active():
-        return _PgConnectionAdapter(_get_postgres_url())
-    conn = sqlite3.connect(DB_PATH, timeout=60.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=60000")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA cache_size=-64000")
-    return conn
+        dsn = _get_postgres_url()
+        with _PG_STATE_LOCK:
+            circuit_open = time.time() < _pg_circuit_open_until
+        if not circuit_open:
+            try:
+                adapter = _PgConnectionAdapter(dsn)
+                _mark_pg_healthy()
+                return adapter
+            except Exception as exc:
+                _mark_pg_failure(dsn, exc)
+                if not allow_fallback:
+                    raise
+        elif not allow_fallback:
+            raise RuntimeError(f"Primary PostgreSQL circuit breaker open: {_pg_last_error or 'unreachable'}")
+        return _sqlite_wal_connect()
+    return _sqlite_wal_connect()
+
+
+def probe_primary_postgres(force: bool = False) -> Dict[str, Any]:
+    """Probe primary PostgreSQL database (bypassing cooldown when force=True) and re-sync schema if back."""
+    global _pg_circuit_open_until
+    if not is_postgres_active():
+        return get_db_backend_info()
+    dsn = _get_postgres_url()
+    if force:
+        with _PG_STATE_LOCK:
+            _pg_circuit_open_until = 0.0
+        _reset_pg_pool(dsn)
+    with _PG_STATE_LOCK:
+        skip_probe = (not force) and (time.time() < _pg_circuit_open_until)
+    if skip_probe:
+        return get_db_backend_info()
+    try:
+        conn = _PgConnectionAdapter(dsn)
+        try:
+            conn.execute("SELECT 1").fetchone()
+        finally:
+            conn.close()
+        _mark_pg_healthy()
+        init_database(force=True)
+    except Exception as exc:
+        _mark_pg_failure(dsn, exc)
+    return get_db_backend_info()
 
 
 @contextmanager
@@ -328,16 +443,18 @@ def db_session():
 
 
 def init_database(force: bool = False):
-    """Initialize all tables if they don't exist (executed once per target)."""
+    """Initialize all tables if they don't exist (executed once per active backend target)."""
     global _db_initialized, _last_initialized_target
-    using_pg = is_postgres_active()
-    curr_target = _get_postgres_url() if using_pg else os.path.abspath(DB_PATH)
-    if not force and _db_initialized and _last_initialized_target == curr_target:
-        return
+    using_pg_config = is_postgres_active()
     conn = get_connection()
+    conn_is_pg = isinstance(conn, _PgConnectionAdapter)
+    curr_target = f"pg:{_get_postgres_url()}" if conn_is_pg else f"sqlite:{os.path.abspath(DB_PATH)}"
+    if not force and _db_initialized and _last_initialized_target == curr_target:
+        conn.close()
+        return
     try:
         c = conn.cursor()
-        pk_auto = "SERIAL PRIMARY KEY" if using_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        pk_auto = "SERIAL PRIMARY KEY" if conn_is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
         c.executescript(f"""
         CREATE TABLE IF NOT EXISTS leads (
             lead_id         TEXT PRIMARY KEY,
@@ -485,7 +602,7 @@ def consume_rate_limit(scope: str, client_key: str, limit: int, window_seconds: 
     conn = get_connection()
     try:
         cur = conn.cursor()
-        if not is_postgres_active():
+        if not isinstance(conn, _PgConnectionAdapter):
             cur.execute("BEGIN IMMEDIATE")
         cur.execute(
             "DELETE FROM rate_limit_events WHERE scope = ? AND client_key = ? AND created_at < ?",
@@ -1222,5 +1339,8 @@ Phone: +1-555-0199"""
         create_approval_request(**item)
 
 
-# Ensure schema exists without mutating data (demo seeding runs explicitly at app startup)
-init_database()
+# Ensure schema exists without crashing startup if cloud DB is temporarily waking up
+try:
+    init_database()
+except Exception:
+    pass

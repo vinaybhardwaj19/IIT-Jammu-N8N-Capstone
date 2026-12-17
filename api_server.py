@@ -64,7 +64,7 @@ from tools.crm_database import (
     update_lead_stage, init_database, log_activity, get_activities,
     get_pending_approvals, get_approval_history, process_approval_decision,
     create_approval_request, seed_default_hitl_queue, get_approval_by_token,
-    consume_rate_limit
+    consume_rate_limit, probe_primary_postgres
 )
 from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
@@ -73,9 +73,12 @@ from tools.email_sender import (
 from tools.web_research import verify_real_lead
 from workflow_node_engine import run_node_pipeline
 
-init_database()
-if os.getenv("ENVIRONMENT", "development").strip().lower() != "production":
-    seed_default_hitl_queue()
+try:
+    init_database()
+    if os.getenv("ENVIRONMENT", "development").strip().lower() != "production":
+        seed_default_hitl_queue()
+except Exception as _db_boot_exc:
+    print(f"[SRE] Database startup deferred ({type(_db_boot_exc).__name__}); /health stays active for auto-recovery.")
 
 def get_db():
     """FastAPI dependency yielding an isolated, thread-safe SQLite connection per request."""
@@ -392,14 +395,22 @@ class HITLCreateRequest(BaseModel):
 # ── Health Check ──────────────────────────────────────────────
 
 @app.get("/health")
-def health_check(db: Any = Depends(get_db)):
-    """API health check and system status with active database connectivity probe."""
-    cur = db.cursor()
-    total_leads = cur.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+def health_check():
+    """API health check and Cloud SRE readiness probe (never crashes if primary DB is warming up)."""
+    db_info = probe_primary_postgres(force=False)
+    total_leads = 0
+    try:
+        conn = get_connection()
+        try:
+            total_leads = conn.cursor().execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+        finally:
+            conn.close()
+    except Exception:
+        pass
     smtp = get_smtp_status()
-    db_info = get_db_backend_info()
+    is_reconnecting = db_info.get("status") == "reconnecting"
     return {
-        "status": "healthy",
+        "status": "degraded" if is_reconnecting else "healthy",
         "timestamp": datetime.now().isoformat(),
         "agent_runtime": "OpenAI Agents SDK",
         "agent_model": os.getenv("OPENAI_AGENT_MODEL", os.getenv("GROQ_MODEL", os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))),
@@ -409,11 +420,15 @@ def health_check(db: Any = Depends(get_db)):
         "agents": ["research", "qualify", "email", "evaluator", "objection", "crm", "meeting", "health"],
         "database": db_info["target"],
         "database_backend": db_info["backend"],
+        "database_status": db_info.get("status", "unknown"),
+        "database_fallback_active": is_reconnecting,
+        "retry_in_sec": db_info.get("retry_in_sec", 0),
+        "database_error": db_info.get("pg_error", ""),
         "sqlite_wal_mode": not db_info["is_postgres"],
         "total_leads": total_leads,
         "email_transport": smtp.get("transport", "sandbox"),
         "smtp": smtp.get("status"),
-        "version": "2.1.0"
+        "version": "2.2.0"
     }
 
 

@@ -50,7 +50,8 @@ from tools.crm_database import (
     get_all_leads, get_pipeline_stats, upsert_lead, get_lead, init_database,
     mark_email_sent, estimate_deal_amount, log_activity, get_activities, update_lead_stage,
     get_pending_approvals, get_approval_history, process_approval_decision,
-    create_approval_request, seed_default_hitl_queue, get_approval_by_token
+    create_approval_request, seed_default_hitl_queue, get_approval_by_token,
+    probe_primary_postgres
 )
 from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
@@ -183,10 +184,13 @@ def verify_hitl_ui_auth(auth_token: str = "") -> Tuple[bool, str]:
 # ── N8N Workflow files path ────────────────────────────────────
 WORKFLOWS_DIR = os.path.join(ROOT, "Tab1_SalesFlow_N8N", "workflows")
 
-# Initialize DB (seed demo HITL queue only outside production)
-init_database()
-if os.getenv("ENVIRONMENT", "development").strip().lower() != "production":
-    seed_default_hitl_queue()
+# Initialize DB safely (never crash UI import if primary cloud DB is warming up)
+try:
+    init_database()
+    if os.getenv("ENVIRONMENT", "development").strip().lower() != "production":
+        seed_default_hitl_queue()
+except Exception as _gradio_db_exc:
+    print(f"[SRE] Gradio DB init deferred ({type(_gradio_db_exc).__name__}); fallback active.")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -217,7 +221,7 @@ SAMPLE_LEAD_IDS = {"LEAD-2026-001", "LEAD-2026-002", "LEAD-2026-003", "LEAD-2026
 
 
 def get_crm_leads() -> List[Dict[str, Any]]:
-    """Query saved non-synthetic CRM leads live from SQLite."""
+    """Query saved non-synthetic CRM leads live from SQLite/PostgreSQL."""
     return [
         lead for lead in get_all_leads(limit=500)
         if lead.get("lead_id")
@@ -233,6 +237,160 @@ def lead_option_label(lead: dict) -> str:
 
 def get_lead_labels() -> List[str]:
     return ["— Enter manually —"] + [lead_option_label(lead) for lead in get_crm_leads()]
+
+
+def filter_crm_leads(
+    search_q: str = "",
+    stage_filter: str = "All Stages",
+    temp_filter: str = "All Temps",
+    min_bant: int = 0,
+    limit: int = 500,
+) -> List[Dict[str, Any]]:
+    """Query and filter CRM leads across ID, contact, company, email, role, industry, stage, temperature, and BANT."""
+    leads = get_all_leads(limit=limit)
+    q = (search_q or "").strip().lower()
+    st_f = (stage_filter or "All Stages").strip()
+    tm_f = (temp_filter or "All Temps").strip()
+    try:
+        bant_floor = int(min_bant or 0)
+    except (TypeError, ValueError):
+        bant_floor = 0
+
+    matched = []
+    for l in leads:
+        score = int(l.get("composite_score") or 0)
+        if score < bant_floor:
+            continue
+        stage = normalize_stage(l.get("pipeline_stage") or "New Lead")
+        if st_f and st_f != "All Stages" and stage.lower() != st_f.lower():
+            continue
+        temp = str(l.get("lead_temperature") or "Cold")
+        if tm_f and tm_f != "All Temps" and temp.lower() != tm_f.lower():
+            continue
+        if q:
+            haystack = " ".join(
+                str(l.get(k) or "")
+                for k in ("lead_id", "full_name", "company", "email", "role", "industry", "source", "pipeline_stage")
+            ).lower()
+            if q not in haystack:
+                continue
+        matched.append(l)
+    matched.sort(key=lambda r: int(r.get("composite_score") or 0), reverse=True)
+    return matched
+
+
+def render_crm_directory_html(
+    search_q: str = "",
+    stage_filter: str = "All Stages",
+    temp_filter: str = "All Temps",
+    min_bant: int = 0,
+) -> str:
+    """Render a Google Sheets-inspired filterable CRM Lead Directory table with XSS escaping."""
+    rows = filter_crm_leads(search_q=search_q, stage_filter=stage_filter, temp_filter=temp_filter, min_bant=min_bant)
+    total_arr = sum(estimate_deal_amount(l.get("estimated_deal_size")) or 0 for l in rows)
+    hot_cnt = sum(1 for l in rows if str(l.get("lead_temperature") or "").lower() == "hot")
+
+    if not rows:
+        body_html = (
+            '<tr><td colspan="7" style="text-align:center;padding:30px;color:#64748b;font-size:13px;">'
+            'No leads match your current filter. Clear search or lower the minimum BANT score.'
+            '</td></tr>'
+        )
+    else:
+        tr_parts = []
+        for l in rows[:150]:
+            lid = escape(str(l.get("lead_id") or ""))
+            name = escape(str(l.get("full_name") or "Unknown"))
+            role = escape(str(l.get("role") or "Decision Maker"))
+            comp = escape(str(l.get("company") or "—"))
+            ind = escape(str(l.get("industry") or "—"))
+            email = escape(str(l.get("email") or "—"))
+            stage = escape(normalize_stage(l.get("pipeline_stage") or "New Lead"))
+            temp = str(l.get("lead_temperature") or "Cold")
+            score = int(l.get("composite_score") or 0)
+            deal = escape(str(l.get("estimated_deal_size") or "—"))
+
+            if temp.lower() == "hot":
+                t_bg, t_fg = "#ecfdf5", "#047857"
+            elif temp.lower() == "warm":
+                t_bg, t_fg = "#fffbeb", "#b45309"
+            else:
+                t_bg, t_fg = "#f1f5f9", "#475569"
+
+            tr_parts.append(
+                f"<tr style='border-bottom:1px solid #e2e8f0;font-size:12.5px;'>"
+                f"<td style='padding:10px 12px;font-family:monospace;font-size:11px;color:#2563eb;font-weight:700;white-space:nowrap;'>{lid}</td>"
+                f"<td style='padding:10px 12px;'><strong style='color:#0f172a;'>{name}</strong><br><span style='font-size:11px;color:#64748b;'>{role}</span></td>"
+                f"<td style='padding:10px 12px;'><strong style='color:#1e293b;'>{comp}</strong><br><span style='font-size:11px;color:#64748b;'>{ind}</span></td>"
+                f"<td style='padding:10px 12px;font-family:monospace;font-size:11.5px;color:#334155;'>{email}</td>"
+                f"<td style='padding:10px 12px;white-space:nowrap;'><span style='background:{t_bg};color:{t_fg};padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>{escape(temp)} · {score}/100</span></td>"
+                f"<td style='padding:10px 12px;font-weight:600;color:#334155;white-space:nowrap;'>{stage}</td>"
+                f"<td style='padding:10px 12px;font-weight:700;color:#059669;white-space:nowrap;'>{deal}</td>"
+                f"</tr>"
+            )
+        body_html = "".join(tr_parts)
+
+    return f"""
+    <div style="background:#ffffff;border:1.5px solid #cbd5e1;border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(15,23,42,0.04);">
+      <div style="background:#f8fafc;border-bottom:1px solid #cbd5e1;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="font-size:12.5px;font-weight:800;color:#0f172a;text-transform:uppercase;letter-spacing:0.05em;">
+          CRM Directory · {len(rows)} Matched Lead(s)
+        </div>
+        <div style="display:flex;gap:10px;font-size:12px;flex-wrap:wrap;">
+          <span style="color:#475569;">Hot Accounts: <strong style="color:#059669;">{hot_cnt}</strong></span>
+          <span style="color:#475569;">Filtered ARR: <strong style="color:#2563eb;">${total_arr:,.0f}</strong></span>
+        </div>
+      </div>
+      <div style="overflow-x:auto;max-height:480px;overflow-y:auto;">
+        <table style="width:100%;border-collapse:collapse;text-align:left;">
+          <thead style="position:sticky;top:0;background:#f8fafc;z-index:2;border-bottom:2px solid #cbd5e1;">
+            <tr style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.05em;">
+              <th style="padding:10px 12px;">Lead ID</th>
+              <th style="padding:10px 12px;">Contact</th>
+              <th style="padding:10px 12px;">Company &amp; Industry</th>
+              <th style="padding:10px 12px;">Email</th>
+              <th style="padding:10px 12px;">Temp / BANT</th>
+              <th style="padding:10px 12px;">Stage</th>
+              <th style="padding:10px 12px;">Est. Deal Size</th>
+            </tr>
+          </thead>
+          <tbody>{body_html}</tbody>
+        </table>
+      </div>
+    </div>
+    """
+
+
+def _safe_csv_cell(val: Any) -> str:
+    """Neutralize spreadsheet formula injection (=, +, -, @, tab/CR) in CSV cells."""
+    s = str(val if val is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def export_crm_directory_csv(
+    search_q: str = "",
+    stage_filter: str = "All Stages",
+    temp_filter: str = "All Temps",
+    min_bant: int = 0,
+) -> str:
+    """Export filtered CRM leads to a temporary CSV file with spreadsheet formula sanitization."""
+    import csv
+    import tempfile
+    rows = filter_crm_leads(search_q=search_q, stage_filter=stage_filter, temp_filter=temp_filter, min_bant=min_bant)
+    tmp_path = os.path.join(tempfile.gettempdir(), "salesflow_crm_export.csv")
+    fields = [
+        "lead_id", "full_name", "role", "company", "industry",
+        "email", "phone", "website", "pipeline_stage", "lead_temperature",
+        "composite_score", "deal_probability", "estimated_deal_size", "source", "created_at",
+    ]
+    with open(tmp_path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(fields)
+        for r in rows:
+            writer.writerow([_safe_csv_cell(r.get(f, "")) for f in fields])
+    return tmp_path
 
 
 def get_lead_by_label(label: str) -> dict:
@@ -6729,6 +6887,98 @@ HEAD = """
   }
   window.addEventListener("DOMContentLoaded", sfFadeIn);
   setTimeout(sfFadeIn, 500);
+
+  // Google Cloud-style Command Palette (Ctrl+K / Cmd+K)
+  const SF_COMMANDS = [
+    { label: "Operations Overview", hint: "Live KPIs & SRE health", tab: "Operations Overview" },
+    { label: "n8n Workflows", hint: "6 core workflows & live runner", tab: "n8n Workflows" },
+    { label: "Enterprise CRM", hint: "Kanban, directory search & CSV", tab: "Enterprise CRM" },
+    { label: "HITL Supervisory", hint: "Approval queue & audit trail", tab: "HITL Supervisory" },
+    { label: "Multi-Agent Swarm", hint: "AI Research, BANT, Emails & Objections", tab: "Multi-Agent Swarm" },
+    { label: "RevOps & Forecast", hint: "Deterministic ROI & Markov velocity", tab: "RevOps & Forecast" },
+    { label: "Knowledge & Battlecards", hint: "Competitor intel & case studies", tab: "Knowledge" },
+    { label: "Settings & BYOK", hint: "API keys, webhooks & infra probes", tab: "Settings" },
+    { label: "Zoom In (110%+)", hint: "Alt+=", action: () => handleAction("app", "in") },
+    { label: "Zoom Out", hint: "Alt+-", action: () => handleAction("app", "out") },
+    { label: "Reset Zoom (100%)", hint: "Alt+0", action: () => handleAction("app", "reset") },
+    { label: "Open FastAPI Swagger Docs", hint: "/docs", action: () => window.open("/docs", "_blank") },
+  ];
+
+  function openCmdPalette() {
+    let overlay = document.getElementById("sf-cmd-overlay");
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.id = "sf-cmd-overlay";
+      overlay.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.55);backdrop-filter:blur(4px);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;";
+      const box = document.createElement("div");
+      box.style.cssText = "width:min(540px,92vw);background:#ffffff;border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,0.35);overflow:hidden;font-family:Inter,system-ui,sans-serif;";
+      const inp = document.createElement("input");
+      inp.id = "sf-cmd-input";
+      inp.type = "text";
+      inp.placeholder = "Jump to tab, directory, or action... (Esc to close)";
+      inp.style.cssText = "width:100%;box-sizing:border-box;padding:14px 18px;border:0;border-bottom:1px solid #e2e8f0;font-size:14px;outline:none;color:#0f172a;background:#fff;";
+      const list = document.createElement("div");
+      list.id = "sf-cmd-list";
+      list.style.cssText = "max-height:320px;overflow-y:auto;padding:6px;";
+      box.appendChild(inp);
+      box.appendChild(list);
+      overlay.appendChild(box);
+      overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.style.display = "none"; });
+      inp.addEventListener("input", () => renderCmdList(inp.value));
+      document.body.appendChild(overlay);
+    }
+    overlay.style.display = "flex";
+    const inp = document.getElementById("sf-cmd-input");
+    inp.value = "";
+    renderCmdList("");
+    setTimeout(() => inp.focus(), 20);
+  }
+
+  function renderCmdList(q) {
+    const list = document.getElementById("sf-cmd-list");
+    if (!list) return;
+    list.textContent = "";
+    const term = (q || "").trim().toLowerCase();
+    SF_COMMANDS.filter(c => !term || c.label.toLowerCase().includes(term) || c.hint.toLowerCase().includes(term)).forEach((cmd) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.style.cssText = "width:100%;display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:0;background:transparent;border-radius:8px;cursor:pointer;text-align:left;color:#0f172a;font-size:13px;";
+      row.onmouseenter = () => { row.style.background = "#eff6ff"; };
+      row.onmouseleave = () => { row.style.background = "transparent"; };
+      const left = document.createElement("strong");
+      left.textContent = cmd.label;
+      const right = document.createElement("span");
+      right.textContent = cmd.hint;
+      right.style.cssText = "font-size:11px;color:#64748b;";
+      row.appendChild(left);
+      row.appendChild(right);
+      row.onclick = () => {
+        document.getElementById("sf-cmd-overlay").style.display = "none";
+        if (cmd.action) cmd.action();
+        else if (cmd.tab) {
+          document.querySelectorAll('#main-nav-tabs button[role="tab"]').forEach((b) => {
+            if ((b.textContent || "").toLowerCase().includes(cmd.tab.toLowerCase())) b.click();
+          });
+        }
+      };
+      list.appendChild(row);
+    });
+  }
+
+  document.addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      openCmdPalette();
+    } else if (ev.key === "Escape") {
+      const ov = document.getElementById("sf-cmd-overlay");
+      if (ov) ov.style.display = "none";
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    const t = ev.target && ev.target.closest ? ev.target.closest("[data-sf-cmd-open]") : null;
+    if (t) { ev.preventDefault(); openCmdPalette(); }
+  });
 })();
 </script>
 """
@@ -7965,6 +8215,7 @@ def build_gradio_app():
     def _render_live_demo_dashboard_html() -> str:
         """Render the conference Live Demo Dashboard HTML from live DB telemetry."""
         try:
+            db_now = probe_primary_postgres(force=False)
             stats = get_pipeline_stats()
             leads = get_all_leads(limit=5)
             all_leads_snap = get_all_leads(limit=2000)
@@ -7976,11 +8227,22 @@ def build_gradio_app():
             conn.close()
         except Exception:
             total, hot, pipeline_val, emails_sent, leads = 0, 0, 0.0, 0, []
+            db_now = get_db_backend_info()
 
-        db_now = get_db_backend_info()
         smtp_now = get_smtp_status()
         ai_now = (os.getenv("AI_PROVIDER") or "groq").upper()
         abs_now = "Active" if (os.getenv("ABSTRACT_API_KEY") or os.getenv("ABSTRACT_EMAIL_API_KEY")) else "DNS/DoH Free"
+        sre_banner_html = ""
+        if db_now.get("status") == "reconnecting":
+            sre_banner_html = f"""
+          <div style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:10px;padding:12px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <div style="font-size:11px;font-weight:800;color:#b45309;text-transform:uppercase;letter-spacing:0.06em;">Cloud SRE Auto-Recovery Active</div>
+              <div style="font-size:13px;color:#78350f;margin-top:2px;">Primary PostgreSQL (<code>{escape(str(db_now.get('target', 'supabase')))}</code>) is warming up or unreachable — serving resilient SQLite WAL fallback.</div>
+              <div style="font-size:11.5px;color:#92400e;margin-top:2px;">Detail: {escape(str(db_now.get('pg_error') or 'Reconnecting'))} · Next auto-probe in {int(db_now.get('retry_in_sec', 0))}s</div>
+            </div>
+            <span style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;">RECONNECTING</span>
+          </div>"""
         feed_rows = "".join(
             f"""<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #e2e8f0;gap:12px;flex-wrap:wrap;">
                 <div>
@@ -7999,7 +8261,7 @@ def build_gradio_app():
 
         return f"""
         <div style="font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-
+          {sre_banner_html}
           <!-- Section header -->
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
             <div style="display:flex;align-items:center;gap:10px;">
@@ -8129,6 +8391,7 @@ def build_gradio_app():
               <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="in" aria-label="Zoom in">+</button>
               <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="app" data-zoom-action="reset">↺</button>
             </div>
+            <button type="button" data-sf-cmd-open="1" class="ops-nav-link" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);cursor:pointer;" title="Quick Command Palette (Ctrl+K)">⌘K Jump</button>
             <a href="/docs" class="ops-nav-link">API</a>
             <a href="https://github.com/vinaybhardwaj19/IIT-Jammu-N8N-Capstone" target="_blank" rel="noreferrer" class="ops-nav-link ops-nav-github" title="GitHub">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.477 2 12c0 4.418 2.865 8.165 6.839 9.489.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.342-3.369-1.342-.454-1.154-1.11-1.462-1.11-1.462-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.831.092-.646.35-1.086.636-1.336-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0 1 12 6.836c.85.004 1.705.115 2.504.337 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.202 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.741 0 .267.18.578.688.48C19.138 20.161 22 16.416 22 12c0-5.523-4.477-10-10-10z"/></svg>
@@ -8236,6 +8499,7 @@ def build_gradio_app():
                             demo_run_btn = gr.Button("Verify & Qualify Incoming Prospect (Live)", variant="primary", scale=2)
                             demo_fake_btn = gr.Button("Run Invalid Lead Rejection Check (422)", variant="secondary", scale=2)
                             demo_refresh_btn = gr.Button("Refresh Live Telemetry", variant="secondary", scale=1)
+                            demo_retry_db_btn = gr.Button("Retry Primary DB Now", variant="secondary", scale=1)
                         demo_board_html = gr.HTML(_render_live_demo_dashboard_html())
                         demo_live_summary = gr.HTML(value="")
                         demo_live_trace = gr.Markdown(value="")
@@ -8285,9 +8549,27 @@ def build_gradio_app():
                             fn=_run_conference_fake_demo,
                             outputs=[demo_board_html, demo_live_summary, demo_live_trace, demo_live_json],
                         )
+                        def _retry_primary_db_now():
+                            db_res = probe_primary_postgres(force=True)
+                            if db_res.get("status") == "reconnecting":
+                                banner = (
+                                    f"<div style='background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;padding:10px 14px;color:#92400e;font-size:12.5px;'>"
+                                    f"<b>Primary DB Still Recovering:</b> {escape(str(db_res.get('pg_error') or 'Unavailable'))} · Fallback: <code>{escape(db_res['backend'])}</code></div>"
+                                )
+                            else:
+                                banner = (
+                                    f"<div style='background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:10px 14px;color:#047857;font-size:12.5px;'>"
+                                    f"<b>Primary DB Connected:</b> Active backend is now <strong>{escape(db_res['backend'])}</strong> (<code>{escape(str(db_res.get('target', '')))}</code>).</div>"
+                                )
+                            return _render_live_demo_dashboard_html(), banner
+
                         demo_refresh_btn.click(
                             fn=_render_live_demo_dashboard_html,
                             outputs=[demo_board_html],
+                        )
+                        demo_retry_db_btn.click(
+                            fn=_retry_primary_db_now,
+                            outputs=[demo_board_html, demo_live_summary],
                         )
 
                     # ── MODULE 1: N8N WORKFLOWS & ORCHESTRATION ─────────────
@@ -8699,6 +8981,34 @@ def build_gradio_app():
                                 risk_html = gr.HTML(generate_risk_matrix_html)
                                 risk_refresh_btn = gr.Button("Refresh Risk Matrix", variant="secondary")
                                 risk_refresh_btn.click(generate_risk_matrix_html, outputs=[risk_html])
+
+                            with gr.TabItem("CRM Directory & Lookup"):
+                                gr.Markdown("### Live CRM Directory Search & CSV Export")
+                                with gr.Row():
+                                    dir_search = gr.Textbox(label="Search Leads (Name, Company, Email, ID, Role)", placeholder="Type to search...", scale=3)
+                                    dir_stage = gr.Dropdown(
+                                        choices=["All Stages", "New Lead", "Researching", "Qualified", "Proposal Sent", "Negotiation", "Closed Won", "Closed Lost"],
+                                        value="All Stages", label="Stage", scale=1
+                                    )
+                                    dir_temp = gr.Dropdown(choices=["All Temps", "Hot", "Warm", "Cold"], value="All Temps", label="Temperature", scale=1)
+                                    dir_bant = gr.Slider(minimum=0, maximum=100, step=5, value=0, label="Min BANT", scale=1)
+                                with gr.Row():
+                                    dir_search_btn = gr.Button("Search Directory", variant="primary", scale=1)
+                                    dir_export_btn = gr.Button("Export Filtered CSV", variant="secondary", scale=1)
+                                dir_csv_file = gr.File(label="Download Exported CSV", visible=True)
+                                dir_table_html = gr.HTML(value=lambda: render_crm_directory_html())
+
+                                for _evt in (dir_search_btn.click, dir_search.change, dir_stage.change, dir_temp.change, dir_bant.change):
+                                    _evt(
+                                        fn=render_crm_directory_html,
+                                        inputs=[dir_search, dir_stage, dir_temp, dir_bant],
+                                        outputs=[dir_table_html],
+                                    )
+                                dir_export_btn.click(
+                                    fn=export_crm_directory_csv,
+                                    inputs=[dir_search, dir_stage, dir_temp, dir_bant],
+                                    outputs=[dir_csv_file],
+                                )
 
 
                     # ── MODULE 3: HITL SUPERVISORY CENTER ───────────────────
@@ -10196,7 +10506,7 @@ def build_gradio_app():
         def handle_side_health_ping():
             import time
             t0 = time.time()
-            db_info = get_db_backend_info()
+            db_info = probe_primary_postgres(force=False)
             smtp_info = get_smtp_status()
             conn = get_connection()
             cur = conn.cursor()
@@ -10204,11 +10514,16 @@ def build_gradio_app():
             cnt = cur.fetchone()[0]
             conn.close()
             latency = (time.time() - t0) * 1000
+            is_degraded = db_info.get("status") == "reconnecting"
+            badge = "[DEGRADED · FALLBACK]" if is_degraded else "[HEALTHY]"
+            bg = "#fffbeb" if is_degraded else "#eff6ff"
+            bd = "#fcd34d" if is_degraded else "#bfdbfe"
+            fg = "#92400e" if is_degraded else "#1d4ed8"
             return f"""
-            <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 10px;font-size:12px;color:#1d4ed8;margin-top:6px;">
-                <strong>[HEALTHY] 200 OK ({latency:.1f}ms)</strong><br>
+            <div style="background:{bg};border:1px solid {bd};border-radius:8px;padding:8px 10px;font-size:12px;color:{fg};margin-top:6px;">
+                <strong>{badge} 200 OK ({latency:.1f}ms)</strong><br>
                 Total Leads: <strong>{cnt} records</strong> in {escape(db_info['backend'])}<br>
-                <span style="font-size:11px;color:#2563eb;">Mail: {escape(smtp_info.get('transport', 'sandbox').upper())} · AI: {escape((os.getenv('AI_PROVIDER') or 'groq').upper())}</span>
+                <span style="font-size:11px;color:{fg};">Mail: {escape(smtp_info.get('transport', 'sandbox').upper())} · AI: {escape((os.getenv('AI_PROVIDER') or 'groq').upper())}</span>
             </div>
             """
 
