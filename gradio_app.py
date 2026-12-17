@@ -56,7 +56,7 @@ from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
     send_hitl_approval_email, get_smtp_status, _sanitize_email_html_body
 )
-from tools.web_research import verify_real_lead
+from tools.web_research import verify_real_lead, _validate_public_http_url
 from tools.revops_engine import (
     generate_kanban_board_html, calculate_deterministic_roi,
     generate_risk_matrix_html, move_deal_stage,
@@ -93,6 +93,32 @@ def get_public_app_url() -> str:
         if val:
             return val if val.startswith(("http://", "https://")) else f"https://{val}"
     return ""
+
+
+def _safe_ssrf_urlopen(request_or_url, timeout: float = 30.0):
+    """Validate URL is public HTTP(S) and guard redirects against SSRF before calling urlopen."""
+    import urllib.request
+    import urllib.error
+
+    target_url = request_or_url.full_url if hasattr(request_or_url, "full_url") else str(request_or_url)
+    err = _validate_public_http_url(target_url)
+    if err:
+        raise ValueError(f"SSRF check blocked outbound URL: {err}")
+
+    # Preserve test monkeypatching of urllib.request.urlopen while hardening stdlib HTTP redirects
+    if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
+        return urllib.request.urlopen(request_or_url, timeout=timeout)
+
+    class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            abs_url = urllib.parse.urljoin(req.full_url, newurl)
+            redir_err = _validate_public_http_url(abs_url)
+            if redir_err:
+                raise urllib.error.HTTPError(abs_url, 403, f"Redirect blocked ({redir_err})", headers, None)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_SSRFSafeRedirectHandler)
+    return opener.open(request_or_url, timeout=timeout)
 
 
 def _is_production() -> bool:
@@ -1130,6 +1156,14 @@ def execute_n8n_workflow(
         "",
     ))
 
+    ssrf_err = _validate_public_http_url(endpoint)
+    if ssrf_err:
+        message = f"Blocked webhook endpoint ({ssrf_err})."
+        return f"### Execution paused\n\n> {escape(message)}", "{}", (
+            '<div class="workflow-summary-card error"><div class="summary-status-badge error">SSRF BLOCKED</div>'
+            f"<p>{escape(message)}</p></div>"
+        )
+
     payload = {
         "lead_id": str(lead.get("lead_id") or f"LEAD-TEST-{datetime.now().strftime('%Y%m%d%H%M%S')}"),
         "full_name": str(lead.get("full_name") or "").strip(),
@@ -1153,7 +1187,7 @@ def execute_n8n_workflow(
     if progress:
         progress(0.25, desc=f"Sending payload to n8n {wf_clean} webhook...")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with _safe_ssrf_urlopen(request, timeout=30) as response:
             status_code = response.status
             response_text = response.read(10000).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -2599,15 +2633,15 @@ def render_loop_summary_header(res: dict) -> str:
             <div>
                 <span style="font-size: 10px; font-weight: 800; color: #059669; text-transform: uppercase; letter-spacing: 0.08em;">Convergence Achieved • 10x Optimization Engine</span>
                 <div style="font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 2px;">
-                    Target: {res['lead_name']} <span style="font-size: 14px; font-weight: 600; color: #64748b;">({res['company']})</span>
+                    Target: {escape(str(res['lead_name']))} <span style="font-size: 14px; font-weight: 600; color: #64748b;">({escape(str(res['company']))})</span>
                 </div>
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
                 <span style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 800;">
-                    ✓ CONVERGED IN {res['total_iterations']} CYCLES
+                    ✓ CONVERGED IN {escape(str(res['total_iterations']))} CYCLES
                 </span>
                 <span style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 800;">
-                    {res['reply_multiplier']} CONVERSION SURGE
+                    {escape(str(res['reply_multiplier']))} CONVERSION SURGE
                 </span>
             </div>
         </div>
@@ -2615,28 +2649,28 @@ def render_loop_summary_header(res: dict) -> str:
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px;">
                 <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Predicted Reply Rate</div>
                 <div style="font-size: 18px; font-weight: 800; color: #047857; margin-top: 2px;">
-                    {res['optimized_reply_rate']} <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was {res['baseline_reply_rate']})</span>
+                    {escape(str(res['optimized_reply_rate']))} <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was {escape(str(res['baseline_reply_rate']))})</span>
                 </div>
-                <div style="font-size: 10px; font-weight: 700; color: #2563eb; margin-top: 2px;">{res['reply_multiplier']} Multiplier Boost</div>
+                <div style="font-size: 10px; font-weight: 700; color: #2563eb; margin-top: 2px;">{escape(str(res['reply_multiplier']))} Multiplier Boost</div>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px;">
                 <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Flesch Reading Grade</div>
                 <div style="font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 2px;">
-                    Grade {res['final_copy']['reading_grade']} <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was Grade {h_base['grade_level']})</span>
+                    Grade {escape(str(res['final_copy']['reading_grade']))} <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was Grade {escape(str(h_base['grade_level']))})</span>
                 </div>
                 <div style="font-size: 10px; font-weight: 700; color: #059669; margin-top: 2px;">Hemingway Standard (Mobile)</div>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px;">
                 <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Executive Read Time</div>
                 <div style="font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 2px;">
-                    {m_final['reading_time_sec']}s <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was {m_base['reading_time_sec']}s)</span>
+                    {escape(str(m_final['reading_time_sec']))}s <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was {escape(str(m_base['reading_time_sec']))}s)</span>
                 </div>
                 <div style="font-size: 10px; font-weight: 700; color: #059669; margin-top: 2px;">Under 15-Second Mobile Scan</div>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px;">
                 <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Deliverability Hazard</div>
                 <div style="font-size: 18px; font-weight: 800; color: #047857; margin-top: 2px;">
-                    0.0% <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was {m_base['spam_probability_pct']}%)</span>
+                    0.0% <span style="font-size: 11px; font-weight: 600; color: #64748b;">(was {escape(str(m_base['spam_probability_pct']))}%)</span>
                 </div>
                 <div style="font-size: 10px; font-weight: 700; color: #059669; margin-top: 2px;">Zero Spam Blacklist Risk</div>
             </div>
@@ -2687,19 +2721,23 @@ def render_recursive_passes_studio(iterations: list) -> str:
         deficits_html = ""
         if deficits:
             for d in deficits:
-                deficits_html += f"""<div style="font-size:11px; color:#be123c; background:#fff1f2; border:1px solid #fecdd3; border-radius:4px; padding:4px 8px; margin-bottom:4px; display:flex; align-items:center; gap:4px;"><span>⚠️</span> <span>{d}</span></div>"""
+                deficits_html += f"""<div style="font-size:11px; color:#be123c; background:#fff1f2; border:1px solid #fecdd3; border-radius:4px; padding:4px 8px; margin-bottom:4px; display:flex; align-items:center; gap:4px;"><span>⚠️</span> <span>{escape(str(d))}</span></div>"""
         else:
             deficits_html = """<div style="font-size:11px; color:#166534; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:4px; padding:5px 8px; font-weight:700;">✅ Perfect 10x Convergence (Zero Deficits Flagged)</div>"""
+
+        safe_stage = escape(str(stage.split('(')[0].strip()))
+        safe_sub = escape(str(sub))
+        safe_body = escape(str(body)).replace("\n", "<br>")
 
         pass_cards_html += f"""
         <div style="background: white; border: 1.5px solid {card_border}; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 2px 4px rgba(0,0,0,0.03);">
             <div style="background: {header_bg}; padding: 10px 14px; border-bottom: 1px solid {card_border}; display: flex; justify-content: space-between; align-items: center;">
                 <div>
-                    <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Pass {num} • {stage.split('(')[0].strip()}</div>
+                    <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Pass {num} • {safe_stage}</div>
                     <div style="font-size: 14px; font-weight: 800; color: #0f172a;">Cycle {num} Execution</div>
                 </div>
                 <div style="text-align: right;">
-                    <span style="background: {badge_bg}; color: {badge_fg}; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 11px;">{score} / 100</span>
+                    <span style="background: {badge_bg}; color: {badge_fg}; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 11px;">{escape(str(score))} / 100</span>
                     <div style="font-size: 9px; font-weight: 700; color: #64748b; margin-top: 2px;">{status_text}</div>
                 </div>
             </div>
@@ -2711,10 +2749,10 @@ def render_recursive_passes_studio(iterations: list) -> str:
                     <span style="background: {'#f0fdf4' if spam_cnt==0 else '#fff1f2'}; color: {'#166534' if spam_cnt==0 else '#991b1b'}; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;">{spam_cnt} spam triggers</span>
                 </div>
                 <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px; font-size: 11px; word-break: break-word;">
-                    <span style="color: #64748b; font-weight: 700;">Subject:</span> <span style="color: #0f172a; font-weight: 600;">{sub}</span>
+                    <span style="color: #64748b; font-weight: 700;">Subject:</span> <span style="color: #0f172a; font-weight: 600;">{safe_sub}</span>
                 </div>
                 <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; font-size: 11.5px; line-height: 1.45; color: #334155; max-height: 140px; overflow-y: auto;">
-                    {body}
+                    {safe_body}
                 </div>
                 <div style="margin-top: auto; padding-top: 6px;">
                     <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.04em;">Auditor Critique & Action Items:</div>
@@ -2843,11 +2881,11 @@ def render_10x_transformation_matrix_table(res: dict) -> str:
     for row in res.get("comparison_matrix", []):
         html_rows += f"""
         <tr style="border-bottom: 1px solid #e2e8f0;">
-            <td style="padding: 10px 14px; font-weight: 600; color: #0f172a;">{row['metric']}</td>
-            <td style="padding: 10px 14px; color: #64748b; background: #f8fafc;">{row['baseline']}</td>
-            <td style="padding: 10px 14px; font-weight: 700; color: #047857; background: #ecfdf5;">{row['optimized_10x']}</td>
-            <td style="padding: 10px 14px; font-weight: 700; color: #2563eb;">{row['improvement_factor']}</td>
-            <td style="padding: 10px 14px; color: #475569; font-size: 0.88em;">{row['business_impact']}</td>
+            <td style="padding: 10px 14px; font-weight: 600; color: #0f172a;">{escape(str(row['metric']))}</td>
+            <td style="padding: 10px 14px; color: #64748b; background: #f8fafc;">{escape(str(row['baseline']))}</td>
+            <td style="padding: 10px 14px; font-weight: 700; color: #047857; background: #ecfdf5;">{escape(str(row['optimized_10x']))}</td>
+            <td style="padding: 10px 14px; font-weight: 700; color: #2563eb;">{escape(str(row['improvement_factor']))}</td>
+            <td style="padding: 10px 14px; color: #475569; font-size: 0.88em;">{escape(str(row['business_impact']))}</td>
         </tr>
         """
 
@@ -2855,7 +2893,7 @@ def render_10x_transformation_matrix_table(res: dict) -> str:
     <div style="font-family: inherit; margin-top: 12px; margin-bottom: 14px; background: white; border: 1.5px solid #cbd5e1; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.04);">
         <div style="background: #0f172a; color: white; padding: 14px 20px; font-weight: 700; font-size: 1.05em; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
             <span>10x Transformation Matrix (Before vs. After Closed-Loop Optimization)</span>
-            <span style="background: #059669; color: white; padding: 3px 10px; border-radius: 6px; font-size: 0.82em; font-weight: 700;">{res.get('reply_multiplier', '10.9x')} Verified Boost</span>
+            <span style="background: #059669; color: white; padding: 3px 10px; border-radius: 6px; font-size: 0.82em; font-weight: 700;">{escape(str(res.get('reply_multiplier', '10.9x')))} Verified Boost</span>
         </div>
         <div style="overflow-x: auto;">
             <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.92em;">
@@ -2952,7 +2990,7 @@ def render_bant_consensus_display(res: dict) -> str:
         temp_icon = "❄️ COLD (Disqualified)"
 
     if risks:
-        risks_html = "".join([f"""<div style="font-size:11px; color:#be123c; background:#fff1f2; border:1px solid #fecdd3; border-radius:4px; padding:4px 8px; margin-bottom:4px;">⚠️ {r}</div>""" for r in risks])
+        risks_html = "".join([f"""<div style="font-size:11px; color:#be123c; background:#fff1f2; border:1px solid #fecdd3; border-radius:4px; padding:4px 8px; margin-bottom:4px;">⚠️ {escape(str(r))}</div>""" for r in risks])
         pass2_badge = '<span style="background:#fee2e2; color:#991b1b; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700;">ADVERSARIAL ANOMALIES FLAGGED</span>'
     else:
         risks_html = """<div style="font-size:11px; color:#166534; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:4px; padding:5px 8px; font-weight:700;">🛡️ Zero Adversarial Anomalies — Verified Enterprise Intent</div>"""
@@ -2963,7 +3001,7 @@ def render_bant_consensus_display(res: dict) -> str:
         <div style="background: #0f172a; color: white; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
             <div>
                 <span style="font-size: 10px; font-weight: 800; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.08em;">Self-Correcting BANT Consensus Sentinel</span>
-                <div style="font-size: 16px; font-weight: 800;">{lead_name} · {company}</div>
+                <div style="font-size: 16px; font-weight: 800;">{escape(str(lead_name))} · {escape(str(company))}</div>
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
                 <span style="background: {badge_bg}; color: {badge_fg}; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 800;">
@@ -3001,10 +3039,10 @@ def render_bant_consensus_display(res: dict) -> str:
                         <span style="background: #f1f5f9; color: #475569; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700;">Score: {p1_score}/100</span>
                     </div>
                     <div style="font-size: 11px; color: #475569; display: flex; flex-direction: column; gap: 4px;">
-                        <div><b>Budget:</b> {signals.get('budget', 'Unspecified')}</div>
-                        <div><b>Authority:</b> {signals.get('authority', 'Executive')}</div>
-                        <div><b>Need:</b> {signals.get('need', 'Triage automation')}</div>
-                        <div><b>Timeline:</b> {signals.get('timeline', 'Active Evaluation')}</div>
+                        <div><b>Budget:</b> {escape(str(signals.get('budget', 'Unspecified')))}</div>
+                        <div><b>Authority:</b> {escape(str(signals.get('authority', 'Executive')))}</div>
+                        <div><b>Need:</b> {escape(str(signals.get('need', 'Triage automation')))}</div>
+                        <div><b>Timeline:</b> {escape(str(signals.get('timeline', 'Active Evaluation')))}</div>
                     </div>
                 </div>
 
@@ -3024,12 +3062,12 @@ def render_bant_consensus_display(res: dict) -> str:
                 <div style="background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; border-bottom: 1px solid #f1f5f9; padding-bottom: 6px;">
                         <span style="font-size: 11px; font-weight: 800; color: #0f172a;">Pass 3: Calibrated SLA Action</span>
-                        <span style="background: #ecfdf5; color: #047857; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700;">Calibrated: {p3_score}/100</span>
+                        <span style="background: #ecfdf5; color: #047857; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700;">Calibrated: {escape(str(p3_score))}/100</span>
                     </div>
                     <div style="font-size: 11px; color: #475569; display: flex; flex-direction: column; gap: 4px;">
-                        <div><b>Routing Action:</b> <span style="font-weight: 700; color: #0f172a;">{rec.get('routing_action', 'SLA Route')}</span></div>
-                        <div><b>SLA Window:</b> {rec.get('sla_window', '<90s sync')}</div>
-                        <div style="margin-top: 4px; color: #059669; font-weight: 700;">✓ {rec.get('rep_hours_saved_weekly', '16.4 hours saved')}</div>
+                        <div><b>Routing Action:</b> <span style="font-weight: 700; color: #0f172a;">{escape(str(rec.get('routing_action', 'SLA Route')))}</span></div>
+                        <div><b>SLA Window:</b> {escape(str(rec.get('sla_window', '<90s sync')))}</div>
+                        <div style="margin-top: 4px; color: #059669; font-weight: 700;">✓ {escape(str(rec.get('rep_hours_saved_weekly', '16.4 hours saved')))}</div>
                     </div>
                 </div>
             </div>
@@ -7029,11 +7067,12 @@ def run_knowledge_rag_search(query: str) -> str:
     return search_sales_knowledge(query.strip())
 
 def get_n8n_live_health() -> str:
-    import urllib.request
     base = get_public_n8n_url().rstrip("/")
     for probe in (f"{base}/healthz", base):
+        if _validate_public_http_url(probe):
+            continue
         try:
-            req = urllib.request.urlopen(probe, timeout=1.8)
+            req = _safe_ssrf_urlopen(probe, timeout=1.8)
             if 200 <= req.status < 400:
                 is_cloud = not ("localhost" in base or "127.0.0.1" in base)
                 return f"ONLINE ({'Cloud n8n connected' if is_cloud else 'Port 5678 reachable'})"
@@ -7128,17 +7167,18 @@ def render_database_audit_trail_html(lead_filter: str = "All Leads", type_filter
         else:
             bg, text_color, badge_lbl = "#f1f5f9", "#475569", act_type.upper().replace("_", " ")
 
-        created = r.get("created_at", "")[:19].replace("T", " ")
-        lead_id = r.get("lead_id", "N/A")
-        contact = f"{r.get('full_name')} ({r.get('company')})"
-        desc = r.get("description", "")
-        performer = r.get("performed_by", "SalesFlow Engine")
-        outcome = r.get("outcome", "success")
+        created = escape(str(r.get("created_at", ""))[:19].replace("T", " "))
+        lead_id = escape(str(r.get("lead_id", "N/A")))
+        contact = f"{escape(str(r.get('full_name') or 'System'))} ({escape(str(r.get('company') or 'Enterprise Account'))})"
+        desc = escape(str(r.get("description", "")))
+        performer = escape(str(r.get("performed_by", "SalesFlow Engine")))
+        outcome = escape(str(r.get("outcome", "success")))
+        badge_safe = escape(str(badge_lbl))
 
         cards_html += f"""
         <tr style="border-bottom: 1px solid #e2e8f0; font-size: 12.5px;">
             <td style="padding: 10px 12px; font-family: monospace; color: #64748b; white-space: nowrap;">{created}</td>
-            <td style="padding: 10px 12px;"><span style="background: {bg}; color: {text_color}; font-weight: 700; font-size: 11px; padding: 3px 8px; border-radius: 6px; white-space: nowrap;">{badge_lbl}</span></td>
+            <td style="padding: 10px 12px;"><span style="background: {bg}; color: {text_color}; font-weight: 700; font-size: 11px; padding: 3px 8px; border-radius: 6px; white-space: nowrap;">{badge_safe}</span></td>
             <td style="padding: 10px 12px; font-weight: 600; color: #0f172a;">{contact}<br><span style="font-size: 11px; color: #64748b; font-family: monospace;">{lead_id}</span></td>
             <td style="padding: 10px 12px; color: #334155; line-height: 1.4;">{desc}</td>
             <td style="padding: 10px 12px; color: #475569; font-size: 11.5px; white-space: nowrap;">
@@ -7482,7 +7522,7 @@ def load_approval_details(choice_str):
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; border-bottom:1px solid #f1f5f9; padding-bottom:12px;">
         <div style="flex:1; min-width:200px;">
           <div style="font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:0.06em; color:#2563eb; margin-bottom:3px;">
-            {str(item.get('item_type') or 'proposal').upper()} · GATE ID #{item.get('id', '—')}
+            {escape(str(item.get('item_type') or 'proposal').upper())} · GATE ID #{escape(str(item.get('id', '—')))}
           </div>
           <div style="font-weight:800; font-size:15px; color:#0f172a; line-height:1.3;">{escape(str(item.get('title') or 'Untitled Document'))}</div>
         </div>
@@ -9706,15 +9746,15 @@ def build_gradio_app():
                                         </div>
                                         <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:6px; padding:7px 10px;">
                                             <div style="color:#047857; font-size:10px; font-weight:700; text-transform:uppercase;">Target Model</div>
-                                            <strong style="color:#065f46; font-size:12px;">{model}</strong>
+                                            <strong style="color:#065f46; font-size:12px;">{escape(str(model))}</strong>
                                         </div>
                                         <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:6px; padding:7px 10px;">
                                             <div style="color:#047857; font-size:10px; font-weight:700; text-transform:uppercase;">Key Token</div>
-                                            <strong style="color:#065f46; font-size:11.5px; font-family:monospace;">{masked_key}</strong>
+                                            <strong style="color:#065f46; font-size:11.5px; font-family:monospace;">{escape(str(masked_key))}</strong>
                                         </div>
                                     </div>
                                     <div style="font-size: 11.5px; color: #047857; line-height: 1.5; background:#ecfdf5; border-radius:6px; padding:8px 10px;">
-                                        <strong>⚡ Active Relay:</strong> <code>{target_wh[:42]}...</code><br>
+                                        <strong>⚡ Active Relay:</strong> <code>{escape(str(target_wh[:42]))}...</code><br>
                                         <span>Zero rate-limiting active across all 18 n8n workflow triggers and multi-agent pipeline executions.</span>
                                     </div>
                                 </div>
@@ -9850,7 +9890,7 @@ def build_gradio_app():
                                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; font-size: 12px;">
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Relay Host</div>
-                                        <strong style="color:#0f172a; font-size:13px;">{host}:{port}</strong>
+                                        <strong style="color:#0f172a; font-size:13px;">{escape(str(host))}:{escape(str(port))}</strong>
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Encryption Protocol</div>
@@ -9858,11 +9898,11 @@ def build_gradio_app():
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Relay Account</div>
-                                        <strong style="color:#0f172a; font-size:12px; font-family:monospace;">{user_masked}</strong>
+                                        <strong style="color:#0f172a; font-size:12px; font-family:monospace;">{escape(str(user_masked))}</strong>
                                     </div>
                                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
                                         <div style="color:#64748b; font-size:10px; font-weight:700; text-transform:uppercase;">Sender Identity</div>
-                                        <strong style="color:#0f172a; font-size:12px;">{sender[:22]}</strong>
+                                        <strong style="color:#0f172a; font-size:12px;">{escape(str(sender[:22]))}</strong>
                                     </div>
                                 </div>
                                 <div style="font-size: 11.5px; color: #0369a1; background:#f0f9ff; border:1px solid #bae6fd; border-radius:6px; padding:8px 10px; line-height: 1.5;">
@@ -9885,19 +9925,25 @@ def build_gradio_app():
                                 else:
                                     key_status = '<span style="color:#059669;font-weight:700;">✅ Custom Provider Key Format Accepted</span>'
                                 fingerprint = hashlib.sha256(clean_k.encode()).hexdigest()[:12]
-                                key_detail = f"Masked: <code>{clean_k[:4]}••••••••{clean_k[-4:]}</code> · SHA-256 Fingerprint: <code>{fingerprint}</code>"
+                                key_detail = f"Masked: <code>{escape(clean_k[:4])}••••••••{escape(clean_k[-4:])}</code> · SHA-256 Fingerprint: <code>{escape(fingerprint)}</code>"
                             else:
                                 key_status = '<span style="color:#d97706;font-weight:700;">ℹ️ No Private Key (Running on Shared Demo Master Quota)</span>'
                                 key_detail = "Public Demo rate limit applies: max 3 workflow executions per hour."
 
                             if clean_wh.startswith("http://") or clean_wh.startswith("https://"):
-                                wh_status = f'<span style="color:#059669;font-weight:700;">✅ Valid URL Schema Detected ({clean_wh.split("://")[0].upper()})</span>'
-                                wh_detail = f"Target Endpoint: <code>{clean_wh}</code> · Compatible with all 18 n8n workflow triggers."
+                                ssrf_err = _validate_public_http_url(clean_wh)
+                                if ssrf_err:
+                                    wh_status = f'<span style="color:#dc2626;font-weight:700;">🛡️ Blocked Non-Public Webhook ({escape(ssrf_err)})</span>'
+                                    wh_detail = f"Rejected Target: <code>{escape(clean_wh)}</code> · Private/loopback/metadata IPs are blocked."
+                                else:
+                                    scheme_label = escape(clean_wh.split("://")[0].upper())
+                                    wh_status = f'<span style="color:#059669;font-weight:700;">✅ Valid Public URL Schema Detected ({scheme_label})</span>'
+                                    wh_detail = f"Target Endpoint: <code>{escape(clean_wh)}</code> · Compatible with all 18 n8n workflow triggers."
                             else:
                                 wh_status = '<span style="color:#dc2626;font-weight:700;">❌ Invalid URL (Must begin with http:// or https://)</span>'
                                 wh_detail = "Please enter a valid HTTP/HTTPS endpoint for webhook routing."
 
-                            model_name = (model_choice or "gemini-2.5-flash").split()[0].strip()
+                            model_name = escape((model_choice or "gemini-2.5-flash").split()[0].strip())
                             return f"""
                             <div style="background:#ffffff; border:1.5px solid #2563eb; border-radius:10px; padding:16px; margin-top:12px; box-shadow:0 2px 6px rgba(37,99,235,0.06);">
                                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:8px; margin-bottom:10px;">
@@ -9979,13 +10025,18 @@ def build_gradio_app():
                         def update_user_settings(key, webhook, model_choice, current_state):
                             st = dict(current_state or {})
                             st["api_key"] = (key or "").strip()
-                            st["webhook_url"] = (webhook or get_default_webhook_url()).strip()
+                            candidate_wh = (webhook or get_default_webhook_url()).strip()
+                            wh_err = _validate_public_http_url(candidate_wh) if candidate_wh else "Empty URL"
+                            if not wh_err:
+                                st["webhook_url"] = candidate_wh
                             st["model"] = (model_choice or "gemini-2.5-flash").split()[0].strip()
 
-                            shield_html = _render_rate_limit_card(st["api_key"], st["webhook_url"], st["model"])
-                            diag_html = _render_diagnostic_report(st["api_key"], st["webhook_url"], model_choice)
+                            shield_html = _render_rate_limit_card(st["api_key"], candidate_wh, st["model"])
+                            diag_html = _render_diagnostic_report(st["api_key"], candidate_wh, model_choice)
 
-                            if st["api_key"]:
+                            if wh_err:
+                                gr.Warning(f"Webhook URL rejected ({wh_err}); previous webhook kept.")
+                            elif st["api_key"]:
                                 gr.Info("Enterprise BYOK credentials successfully applied to your isolated session.")
                             else:
                                 gr.Info("Reverted to shared demo mode.")

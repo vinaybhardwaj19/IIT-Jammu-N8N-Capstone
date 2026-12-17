@@ -26,6 +26,7 @@ python-dotenv>=1.0.0
 
 # ── Terminal Output ───────────────────────────────────────────
 rich>=13.0.0
+bleach>=6.0.0
 
 # ── Already in stdlib (no install needed) ────────────────────
 # sqlite3, smtplib, email, json, os, sys, re, ssl

@@ -586,6 +586,7 @@ def verify_and_process_lead(req: PipelineRequest, strict: bool = False):
 @app.post("/api/digest/send-admin", dependencies=[Depends(require_api_auth)])
 def send_daily_digest_to_admin():
     """Send daily CRM pipeline summary digest to ADMIN_EMAIL (invoked by n8n WF-03 Schedule Trigger)."""
+    import html as html_lib
     admin_to = os.getenv("ADMIN_EMAIL", "").strip()
     if not admin_to:
         return {"success": False, "skipped": True, "reason": "ADMIN_EMAIL is not configured"}
@@ -593,16 +594,19 @@ def send_daily_digest_to_admin():
     leads = get_all_leads(limit=10)
     db_info = get_db_backend_info()
     rows_html = "".join(
-        f"<li><strong>{l.get('company')}</strong> — {l.get('full_name')} ({l.get('lead_temperature')}, BANT {l.get('composite_score', 0)}/100)</li>"
+        f"<li><strong>{html_lib.escape(str(l.get('company') or ''))}</strong> — "
+        f"{html_lib.escape(str(l.get('full_name') or ''))} "
+        f"({html_lib.escape(str(l.get('lead_temperature') or ''))}, "
+        f"BANT {html_lib.escape(str(l.get('composite_score', 0)))}/100)</li>"
         for l in leads[:5]
     ) or "<li>No leads recorded yet.</li>"
     html_body = (
         f"<h2>SalesFlow AI — Daily Pipeline Digest</h2>"
-        f"<p><strong>Database:</strong> {db_info['backend']}<br>"
-        f"<strong>Total Leads:</strong> {stats.get('total_leads', 0)} · "
-        f"<strong>Hot:</strong> {stats.get('hot_leads', 0)} · "
-        f"<strong>Warm:</strong> {stats.get('warm_leads', 0)} · "
-        f"<strong>Avg BANT:</strong> {stats.get('avg_score', 0)}</p>"
+        f"<p><strong>Database:</strong> {html_lib.escape(str(db_info['backend']))}<br>"
+        f"<strong>Total Leads:</strong> {int(stats.get('total_leads', 0) or 0)} · "
+        f"<strong>Hot:</strong> {int(stats.get('hot_leads', 0) or 0)} · "
+        f"<strong>Warm:</strong> {int(stats.get('warm_leads', 0) or 0)} · "
+        f"<strong>Avg BANT:</strong> {html_lib.escape(str(stats.get('avg_score', 0)))}</p>"
         f"<h3>Recent Leads</h3><ul>{rows_html}</ul>"
     )
     res = send_email(

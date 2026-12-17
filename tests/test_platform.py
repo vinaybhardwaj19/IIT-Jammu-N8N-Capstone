@@ -204,6 +204,7 @@ def test_n8n_runner_posts_to_workflow_webhook(monkeypatch):
         captured["timeout"] = timeout
         return FakeResponse()
 
+    monkeypatch.setattr("tools.web_research.socket.getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 0))])
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     trace, telemetry, summary = execute_n8n_workflow(
         "WF-01",
@@ -215,11 +216,11 @@ def test_n8n_runner_posts_to_workflow_webhook(monkeypatch):
         "Software",
         "$1,000",
         "Synthetic validation only",
-        session_state={"webhook_url": "http://127.0.0.1:5678/webhook/salesflow"},
+        session_state={"webhook_url": "https://n8n.example.com/webhook/salesflow"},
         progress=None,
     )
 
-    assert captured["url"] == "http://127.0.0.1:5678/webhook/capture-lead"
+    assert captured["url"] == "https://n8n.example.com/webhook/capture-lead"
     assert captured["payload"]["email"] == "workflow-test@example.test"
     assert captured["timeout"] == 30  # updated from 15 → 30 for tight n8n response tolerance
     assert "HTTP status: **200**" in trace
@@ -834,6 +835,7 @@ def test_n8n_runner_renders_http_422_rejection(monkeypatch):
             fp=io.BytesIO(b'{"status":"REJECTED_UNVERIFIED","code":422,"error":"Lead rejected: domain/MX verification failed","warnings":["Domain failed DNS lookup"]}'),
         )
 
+    monkeypatch.setattr("tools.web_research.socket.getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 0))])
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     trace, telemetry, summary = execute_n8n_workflow(
         "WF-01",
@@ -845,7 +847,7 @@ def test_n8n_runner_renders_http_422_rejection(monkeypatch):
         "SaaS",
         "$10,000",
         "Test rejection",
-        session_state={"webhook_url": "http://127.0.0.1:5678/webhook/salesflow"},
+        session_state={"webhook_url": "https://n8n.example.com/webhook/salesflow"},
         progress=None,
     )
     assert "HTTP 422" in trace
@@ -1095,6 +1097,124 @@ def test_phase1_gradio_auth_and_hitl_action_guard(monkeypatch):
         crm_module.DB_PATH = original_db_path
         if os.path.exists(test_db_path):
             os.remove(test_db_path)
+
+
+def test_phase2_ssrf_guards_in_gradio_and_web_research(monkeypatch):
+    """Verify SSRF blocks localhost, private IPs, IPv6 loopback/mapped, and metadata IPs before urlopen."""
+    import gradio_app
+    from tools.web_research import _validate_public_http_url
+
+    assert _validate_public_http_url("http://127.0.0.1:5678/webhook") is not None
+    assert _validate_public_http_url("http://[::1]:5678/webhook") is not None
+    assert _validate_public_http_url("http://[::ffff:127.0.0.1]/") is not None
+    assert _validate_public_http_url("http://169.254.169.254/latest/meta-data/") is not None
+    assert _validate_public_http_url("http://10.0.0.5:8080/internal") is not None
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("urlopen must never be called for non-public SSRF URLs")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_if_called)
+
+    for bad_url in (
+        "http://127.0.0.1:5678/webhook/salesflow",
+        "http://localhost:5678/webhook/salesflow",
+        "http://[::1]:5678/webhook/salesflow",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.20.30.40/webhook/salesflow",
+    ):
+        trace, _, summary = gradio_app.execute_n8n_workflow(
+            "WF-01", "— Enter manually —", "Alice", "Corp", "a@corp.com",
+            "CTO", "SaaS", "$10k", "Test", session_state={"webhook_url": bad_url}
+        )
+        assert "SSRF BLOCKED" in summary
+        assert "Blocked webhook endpoint" in trace
+
+        monkeypatch.setenv("N8N_PUBLIC_URL", bad_url)
+        assert gradio_app.get_n8n_live_health() == "STANDBY (Local simulation active)"
+
+
+def test_phase2_xss_escaped_in_audit_digest_and_loop(monkeypatch):
+    """Verify DB, user, and LLM strings with XSS payloads are HTML-escaped in audit trail, digest, and loop cards."""
+    from fastapi.testclient import TestClient
+    import api_server
+    import gradio_app
+    from tools import crm_database as crm_module
+
+    xss_name = "<script>alert('xss1')</script>"
+    xss_company = '<img src=x onerror="alert(2)">'
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-xss-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        lid = crm_module.upsert_lead({"full_name": xss_name, "company": xss_company, "email": "x@example.com"})
+        crm_module.log_activity(lid, "bant_scored", f"Payload {xss_company}", "ok", xss_name)
+
+        audit_html = gradio_app.render_database_audit_trail_html()
+        assert "<script>" not in audit_html
+        assert "<img src=x onerror" not in audit_html
+        assert "&lt;script&gt;alert" in audit_html
+
+        loop_header = gradio_app.render_loop_summary_header({
+            "lead_name": xss_name,
+            "company": xss_company,
+            "total_iterations": 3,
+            "reply_multiplier": "4x",
+            "optimized_reply_rate": "20%",
+            "baseline_reply_rate": "5%",
+            "final_copy": {"reading_grade": 6},
+            "iterations": [{"audit": {"predicted_metrics": {"reading_time_sec": 12, "spam_probability_pct": 0}, "heuristics": {"grade_level": 8}}}],
+        })
+        assert "<script>" not in loop_header
+        assert "<img src=x" not in loop_header
+
+        bant_html = gradio_app.render_bant_consensus_display({
+            "lead_name": xss_name,
+            "company": xss_company,
+            "pass_2_adversarial_risks": [xss_company],
+            "pass_1_signals": {"budget": xss_name},
+            "pass_3_reconciliation": {"routing_action": xss_company},
+        })
+        assert "<script>" not in bant_html
+        assert "<img src=x" not in bant_html
+
+        sent_digest = {}
+        monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
+        monkeypatch.setenv("API_AUTH_TOKEN", "digest-tok")
+        monkeypatch.setattr(api_server, "send_email", lambda **kw: sent_digest.update(kw) or {"success": True})
+        client = TestClient(api_server.app)
+        resp = client.post("/api/digest/send-admin", headers={"Authorization": "Bearer digest-tok"})
+        assert resp.status_code == 200
+        assert "<script>" not in sent_digest["html_body"]
+        assert "<img src=x" not in sent_digest["html_body"]
+        assert "&lt;script&gt;" in sent_digest["html_body"]
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_phase2_email_bleach_sanitization():
+    """Verify _sanitize_email_html_body strips executable tags/events/javascript URI via bleach."""
+    from tools.email_sender import _sanitize_email_html_body
+
+    dirty = (
+        '<p>Hello <strong>Team</strong>,</p>'
+        '<script>alert("xss")</script>'
+        '<img src="x" onerror="alert(1)">'
+        '<svg onload="alert(2)"></svg>'
+        '<a href="javascript:alert(3)">Bad</a> '
+        '<a href="https://salesflow.ai">Good</a>'
+    )
+    cleaned = _sanitize_email_html_body(dirty)
+    assert "<script" not in cleaned.lower()
+    assert "alert(\"xss\")" not in cleaned
+    assert "onerror" not in cleaned.lower()
+    assert "onload" not in cleaned.lower()
+    assert "javascript:" not in cleaned.lower()
+    assert "<strong>Team</strong>" in cleaned
+    assert 'href="https://salesflow.ai"' in cleaned
 
 
 

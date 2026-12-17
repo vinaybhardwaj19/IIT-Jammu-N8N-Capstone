@@ -134,16 +134,21 @@ def _validate_public_http_url(url: str) -> Optional[str]:
             ip_obj = ipaddress.ip_address(ip_str)
         except ValueError:
             return "Invalid resolved IP address"
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-            or not ip_obj.is_global
-        ):
-            return f"Blocked non-public IP address ({ip_obj})"
+        candidates = [ip_obj]
+        if getattr(ip_obj, "ipv4_mapped", None):
+            candidates.append(ip_obj.ipv4_mapped)
+        for addr in candidates:
+            if (
+                addr.is_private
+                or addr.is_loopback
+                or addr.is_link_local
+                or getattr(addr, "is_site_local", False)
+                or addr.is_multicast
+                or addr.is_reserved
+                or addr.is_unspecified
+                or not addr.is_global
+            ):
+                return f"Blocked non-public IP address ({ip_obj})"
     return None
 
 

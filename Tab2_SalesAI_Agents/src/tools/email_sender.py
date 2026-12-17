@@ -18,6 +18,7 @@ import re
 import smtplib
 import socket
 import ssl
+import bleach
 import requests
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -561,13 +562,35 @@ def _validate_email(email: str) -> bool:
     return bool(re.match(pattern, email))
 
 
+_SAFE_EMAIL_TAGS = [
+    "a", "b", "blockquote", "br", "code", "div", "em", "h1", "h2", "h3", "h4",
+    "hr", "i", "li", "ol", "p", "pre", "span", "strong", "table", "tbody",
+    "td", "th", "thead", "tr", "u", "ul",
+]
+_SAFE_EMAIL_ATTRIBUTES = {
+    "a": ["href", "title"],
+    "*": ["class"],
+}
+_SAFE_EMAIL_PROTOCOLS = ["http", "https", "mailto"]
+
+
 def _sanitize_email_html_body(body: str) -> str:
-    """Strip executable HTML/script payloads while preserving safe formatting tags like <p>, <br>, <a>."""
-    cleaned = re.sub(r"<\s*(script|iframe|object|embed|style)[^>]*>.*?<\s*/\s*\1\s*>", "", str(body), flags=re.IGNORECASE | re.DOTALL)
-    cleaned = re.sub(r"<\s*(script|iframe|object|embed)[^>]*>", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"javascript\s*:", "", cleaned, flags=re.IGNORECASE)
-    return cleaned
+    """Sanitize email HTML body using strict bleach allowlist sanitization."""
+    raw = str(body or "")
+    # Drop raw <script>/<style>/<iframe>/<object>/<embed> element contents cleanly before allowlist filtering
+    stripped_blocks = re.sub(
+        r"<\s*(script|style|iframe|object|embed|svg)[^>]*>.*?<\s*/\s*\1\s*>",
+        "",
+        raw,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return bleach.clean(
+        stripped_blocks,
+        tags=_SAFE_EMAIL_TAGS,
+        attributes=_SAFE_EMAIL_ATTRIBUTES,
+        protocols=_SAFE_EMAIL_PROTOCOLS,
+        strip=True,
+    )
 
 
 def _get_unsubscribe_secret() -> str:
