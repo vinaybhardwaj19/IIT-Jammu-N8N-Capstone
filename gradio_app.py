@@ -342,16 +342,16 @@ def render_crm_directory_html(
         </div>
       </div>
       <div style="overflow-x:auto;max-height:480px;overflow-y:auto;">
-        <table style="width:100%;border-collapse:collapse;text-align:left;">
+        <table style="width:100%;border-collapse:collapse;text-align:left;table-layout:auto;border:0 !important;border-radius:0 !important;">
           <thead style="position:sticky;top:0;background:#f8fafc;z-index:2;border-bottom:2px solid #cbd5e1;">
-            <tr style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.05em;">
-              <th style="padding:10px 12px;">Lead ID</th>
-              <th style="padding:10px 12px;">Contact</th>
-              <th style="padding:10px 12px;">Company &amp; Industry</th>
-              <th style="padding:10px 12px;">Email</th>
-              <th style="padding:10px 12px;">Temp / BANT</th>
-              <th style="padding:10px 12px;">Stage</th>
-              <th style="padding:10px 12px;">Est. Deal Size</th>
+            <tr style="font-size:10.5px;color:#475569;text-transform:uppercase;letter-spacing:0.04em;">
+              <th style="padding:9px 10px;white-space:nowrap;">Lead ID</th>
+              <th style="padding:9px 10px;white-space:nowrap;">Contact</th>
+              <th style="padding:9px 10px;white-space:nowrap;">Company</th>
+              <th style="padding:9px 10px;white-space:nowrap;">Email</th>
+              <th style="padding:9px 10px;white-space:nowrap;">Temp / BANT</th>
+              <th style="padding:9px 10px;white-space:nowrap;">Stage</th>
+              <th style="padding:9px 10px;white-space:nowrap;">Est. Deal</th>
             </tr>
           </thead>
           <tbody>{body_html}</tbody>
@@ -6689,6 +6689,33 @@ button[role="tab"].selected {
   box-shadow: 0 4px 14px rgba(37,99,235,0.35) !important;
 }
 
+/* ── Topbar & Hero Dark-Surface Contrast Lock (override .prose span rule) ── */
+.ops-topbar .ops-brand-name-top { color: #ffffff !important; }
+.ops-topbar .ops-brand-name-sub { color: #94a3b8 !important; }
+.ops-topbar .ops-badge-iit { color: #93c5fd !important; }
+.ops-topbar .ops-badge-ai { color: #6ee7b7 !important; }
+.ops-topbar .ops-badge-db { color: #c4b5fd !important; }
+.ops-topbar .ops-nav-github,
+.ops-topbar .ops-nav-github svg { color: #e2e8f0 !important; fill: #e2e8f0 !important; }
+.ops-topbar button[data-sf-cmd-open] { color: #e2e8f0 !important; }
+
+.ops-hero-banner .ops-hero-eyebrow span { color: #cbd5e1 !important; }
+.ops-hero-banner .ops-live-badge span { color: #34d399 !important; }
+.ops-hero-banner .ops-hero-sub { color: #cbd5e1 !important; }
+.ops-hero-banner .ops-hero-stat-label { color: #94a3b8 !important; }
+.sf-kpi-card.sf-dark-stack .sf-stack-db { color: #ffffff !important; }
+.sf-kpi-card.sf-dark-stack .sf-stack-ai { color: #34d399 !important; }
+.sf-kpi-card.sf-dark-stack .sf-stack-mail { color: #60a5fa !important; }
+
+/* ── Prevent tab-nav bottom border clipping ── */
+.tab-wrapper, div[role="tablist"], .tab-nav {
+  overflow: visible !important;
+  height: auto !important;
+}
+button[role="tab"][aria-selected="true"]::after {
+  display: none !important;
+}
+
 /* ── Responsive hero ── */
 @media (max-width: 768px) {
   .ops-hero-banner { padding: 24px 20px; gap: 20px; }
@@ -8294,12 +8321,12 @@ def build_gradio_app():
               <div class="sf-kpi-value" style="color:#7c3aed;">${pipeline_val:,.0f}</div>
               <div class="sf-kpi-sub">Active verified deal funnel</div>
             </div>
-            <div class="sf-kpi-card" style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border-color:#334155;">
-              <div class="sf-kpi-label" style="color:#64748b;">Cloud Stack</div>
+            <div class="sf-kpi-card sf-dark-stack" style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border-color:#334155;">
+              <div class="sf-kpi-label" style="color:#94a3b8;">Cloud Stack</div>
               <div style="margin-top:8px;display:flex;flex-direction:column;gap:5px;">
-                <span style="font-size:11.5px;font-weight:700;color:#ffffff;">🗄 {escape(db_now['backend'].split()[0])}</span>
-                <span style="font-size:11.5px;font-weight:700;color:#34d399;">✦ AI: {escape(ai_now)}</span>
-                <span style="font-size:11.5px;font-weight:700;color:#60a5fa;">✉ {escape(smtp_now.get('transport','sandbox').upper())}</span>
+                <span class="sf-stack-db" style="font-size:11.5px;font-weight:700;color:#ffffff;">DB: {escape(db_now['backend'].split()[0])}</span>
+                <span class="sf-stack-ai" style="font-size:11.5px;font-weight:700;color:#34d399;">AI: {escape(ai_now)}</span>
+                <span class="sf-stack-mail" style="font-size:11.5px;font-weight:700;color:#60a5fa;">Mail: {escape(smtp_now.get('transport','sandbox').upper())}</span>
               </div>
             </div>
           </div>
@@ -8846,26 +8873,31 @@ def build_gradio_app():
                     # ── MODULE 2: ENTERPRISE CRM & PIPELINE KANBAN ──────────
                     with gr.TabItem("Enterprise CRM", id="mod-crm"):
                         def _crm_module_header_html():
-                            """Live CRM header with deal count & pipeline value from SQLite."""
+                            """Live CRM header with deal count, pipeline value, and active DB backend."""
                             try:
+                                _db = get_db_backend_info()
+                                _db_name = _db.get("backend", "SQLite WAL")
+                                _db_pill = "POSTGRESQL ACTIVE" if _db.get("is_postgres") else ("FALLBACK WAL ACTIVE" if _db.get("status") == "reconnecting" else "SQLITE WAL ACTIVE")
                                 _stats = get_pipeline_stats()
                                 _total = int(_stats.get("total_leads", 0) or 0)
                                 _leads = get_all_leads(limit=2000)
                                 _pval = sum(estimate_deal_amount(l.get("estimated_deal_size")) or 0 for l in _leads)
-                                _deal_txt = f"{_total}+ Deals" if _total > 0 else "No Deals Yet"
+                                _deal_txt = f"{_total:,}+ Deals" if _total > 0 else "No Deals Yet"
                                 _pip_txt = f"${_pval:,.0f}" if _pval > 0 else "—"
                             except Exception:
+                                _db_name = "SQLite WAL"
+                                _db_pill = "SQLITE WAL ACTIVE"
                                 _deal_txt = "Live Deals"
                                 _pip_txt = "—"
                             return f"""<div style="background:#ffffff;border:1.5px solid #059669;border-radius:12px;padding:16px 22px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;box-shadow:0 2px 8px rgba(5,150,105,0.05);">
                               <div>
                                 <div style="font-size:11px;font-weight:800;color:#059669;text-transform:uppercase;letter-spacing:0.06em;">Module 2 • Revenue Pipeline</div>
                                 <div style="font-size:18px;font-weight:800;color:#0f172a;margin-top:2px;">Centralized CRM Pipeline &amp; Visual Sales Kanban</div>
-                                <div style="font-size:13px;color:#475569;margin-top:3px;">Live SQLite WAL Database · {_deal_txt} · Real-Time Stage Progression &amp; Slippage Sentinel</div>
+                                <div style="font-size:13px;color:#475569;margin-top:3px;">Live {escape(_db_name)} · {_deal_txt} · Real-Time Stage Progression &amp; Slippage Sentinel</div>
                               </div>
-                              <div style="display:flex;gap:8px;">
+                              <div style="display:flex;gap:8px;flex-wrap:wrap;">
                                 <span class="status-pill success">{_pip_txt} PIPELINE</span>
-                                <span class="status-pill info">SQLITE WAL ACTIVE</span>
+                                <span class="status-pill info">{escape(_db_pill)}</span>
                               </div></div>"""
                         crm_header_html = gr.HTML(_crm_module_header_html)
                         with gr.Tabs():
@@ -8995,7 +9027,7 @@ def build_gradio_app():
                                 with gr.Row():
                                     dir_search_btn = gr.Button("Search Directory", variant="primary", scale=1)
                                     dir_export_btn = gr.Button("Export Filtered CSV", variant="secondary", scale=1)
-                                dir_csv_file = gr.File(label="Download Exported CSV", visible=True)
+                                dir_csv_file = gr.File(label="Download Exported CSV", visible=False)
                                 dir_table_html = gr.HTML(value=lambda: render_crm_directory_html())
 
                                 for _evt in (dir_search_btn.click, dir_search.change, dir_stage.change, dir_temp.change, dir_bant.change):
@@ -9005,7 +9037,7 @@ def build_gradio_app():
                                         outputs=[dir_table_html],
                                     )
                                 dir_export_btn.click(
-                                    fn=export_crm_directory_csv,
+                                    fn=lambda sq, sf, tf, mb: gr.update(value=export_crm_directory_csv(sq, sf, tf, mb), visible=True),
                                     inputs=[dir_search, dir_stage, dir_temp, dir_bant],
                                     outputs=[dir_csv_file],
                                 )
