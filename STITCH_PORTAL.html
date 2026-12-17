@@ -1,0 +1,1297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SalesFlow AI — Graphite & Emerald Revenue Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #F5F7F6;
+      --bg-low: #ECEFED;
+      --bg-dim: #E4E7E5;
+      --bg-card: #FFFFFF;
+      --ink-primary: #18181B;
+      --ink-secondary: #52525B;
+      --ink-muted: #71717A;
+      --border-hairline: #D4D4D8;
+      --border-subtle: #DCE0DD;
+      --graphite: #18181B;
+      --graphite-2: #27272A;
+      --emerald: #047857;
+      --emerald-hover: #065F46;
+      --emerald-soft: #D1FAE5;
+      --emerald-ink: #064E3B;
+      --amber: #B45309;
+      --amber-soft: #FEF3C7;
+      --amber-ink: #78350F;
+      --red: #B91C1C;
+      --red-soft: #FEE2E2;
+      --red-ink: #7F1D1D;
+      --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+      --font-sans: 'Instrument Sans', system-ui, -apple-system, sans-serif;
+      --font-mono: 'Space Mono', ui-monospace, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: var(--font-mono); font-size: 12px; }
+    .num { font-variant-numeric: tabular-nums; }
+    /* Top Command Bar (56px) */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      height: 56px;
+      background: var(--graphite);
+      color: #FAFAFA;
+      border-bottom: 1px solid #27272A;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 15px;
+      letter-spacing: -0.2px;
+      white-space: nowrap;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      background: #34D399;
+      display: inline-block;
+    }
+    .nav-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .nav-tabs::-webkit-scrollbar { display: none; }
+    .nav-btn {
+      background: transparent;
+      color: #D4D4D8;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 100ms ease-out, color 100ms ease-out;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .nav-btn:hover { background: #27272A; color: #FFFFFF; }
+    .nav-btn.active { background: var(--emerald); color: #FFFFFF; }
+    .nav-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: rgba(255,255,255,0.16);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+    .cmd-btn, .auth-pill {
+      background: #27272A;
+      color: #E4E4E7;
+      border: 1px solid #3F3F46;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: var(--font-sans);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+    }
+    .cmd-btn:hover, .auth-pill:hover { background: #3F3F46; color: #FFF; }
+    .auth-pill.unlocked { background: #064E3B; border-color: #059669; color: #D1FAE5; }
+    .auth-pill.locked { background: #78350F; border-color: #B45309; color: #FEF3C7; }
+
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+    .banner {
+      border-radius: 10px;
+      padding: 10px 16px;
+      margin-bottom: 16px;
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .banner-healthy { background: var(--bg-card); border-left: 4px solid var(--emerald); }
+    .banner-warn { background: var(--amber-soft); border-color: #F59E0B; color: var(--amber-ink); }
+    .banner-err { background: var(--red-soft); border-color: #F87171; color: var(--red-ink); }
+
+    .view-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .view-header h1 {
+      font-family: var(--font-display);
+      font-size: 24px;
+      line-height: 30px;
+      letter-spacing: -0.4px;
+      margin: 0 0 4px;
+    }
+    .view-sub { color: var(--ink-secondary); font-size: 13px; margin: 0; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 1024px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .kpi-card.dark {
+      background: var(--graphite);
+      color: #FAFAFA;
+      border-color: var(--graphite-2);
+    }
+    .kpi-label { font-size: 12px; font-weight: 600; color: var(--ink-secondary); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi-card.dark .kpi-label { color: #A1A1AA; }
+    .kpi-value { font-family: var(--font-display); font-size: 30px; line-height: 36px; font-weight: 600; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+    .kpi-meta { font-size: 12px; color: var(--ink-muted); }
+    .kpi-card.dark .kpi-meta { color: #34D399; }
+
+    .grid-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; margin-bottom: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .grid-split { display: grid; grid-template-columns: 360px 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 1024px) {
+      .grid-2, .grid-3, .grid-split { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 600;
+      margin: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-card);
+      color: var(--ink-primary);
+      transition: background 100ms ease-out;
+    }
+    .btn:hover { background: var(--bg-low); }
+    .btn-primary { background: var(--emerald); border-color: var(--emerald); color: #FFF; }
+    .btn-primary:hover { background: var(--emerald-hover); }
+    .btn-danger { background: var(--red); border-color: var(--red); color: #FFF; }
+    .btn-dark { background: var(--graphite); border-color: var(--graphite); color: #FFF; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .b-emerald { background: var(--emerald-soft); color: var(--emerald-ink); }
+    .b-amber { background: var(--amber-soft); color: var(--amber-ink); }
+    .b-red { background: var(--red-soft); color: var(--red-ink); }
+    .b-neutral { background: var(--bg-low); color: var(--ink-secondary); }
+    .b-dark { background: var(--graphite); color: #FAFAFA; }
+
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+    label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--ink-secondary); margin-bottom: 4px; }
+    input.inp, select.inp, textarea.inp {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border-hairline);
+      border-radius: 8px;
+      background: #FFF;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+    }
+    textarea.inp { font-family: var(--font-mono); font-size: 12px; min-height: 110px; resize: vertical; }
+    input.inp:focus, select.inp:focus, textarea.inp:focus { outline: 2px solid #04785733; border-color: var(--emerald); }
+
+    .table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; table-layout: fixed; }
+    th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      color: var(--ink-secondary);
+      background: var(--bg-low);
+      padding: 10px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    td {
+      padding: 10px 10px;
+      border-bottom: 1px solid var(--bg-low);
+      font-size: 13px;
+      vertical-align: middle;
+      overflow-wrap: anywhere;
+    }
+    tr.clickable:hover { background: #F8FAF9; cursor: pointer; }
+
+    .well {
+      background: var(--bg-low);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-x: auto;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .queue-item {
+      width: 100%;
+      text-align: left;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: border-color 100ms ease-out;
+    }
+    .queue-item:hover { border-color: var(--emerald); }
+    .queue-item.selected { border-color: var(--emerald); background: #F0FDF9; }
+
+    /* Modal & Slide-over Drawer */
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(24, 24, 27, 0.55);
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .backdrop.open { display: flex; }
+    .modal {
+      background: #FFF;
+      border-radius: 14px;
+      max-width: 520px;
+      width: 100%;
+      padding: 20px;
+      border: 1px solid var(--border-hairline);
+      box-shadow: 0 20px 50px rgba(0,0,0,0.22);
+    }
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(24, 24, 27, 0.4);
+      z-index: 55;
+      display: none;
+      justify-content: flex-end;
+    }
+    .drawer-backdrop.open { display: flex; }
+    .drawer {
+      width: min(560px, 100vw);
+      height: 100%;
+      background: #FFF;
+      border-left: 1px solid var(--border-hairline);
+      padding: 20px;
+      overflow-y: auto;
+    }
+    .view { display: none; }
+    .view.active { display: block; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>SalesFlow AI</span>
+      <span class="mono" style="color:#A1A1AA;font-weight:400;">Graphite · Live</span>
+    </div>
+    <nav class="nav-tabs" id="nav-tabs">
+      <button class="nav-btn active" data-view="operations">Operations</button>
+      <button class="nav-btn" data-view="workflows">Workflows</button>
+      <button class="nav-btn" data-view="crm">CRM</button>
+      <button class="nav-btn" data-view="hitl">HITL <span class="nav-pill" id="nav-hitl-count">0</span></button>
+      <button class="nav-btn" data-view="swarm">Swarm</button>
+      <button class="nav-btn" data-view="revops">RevOps</button>
+      <button class="nav-btn" data-view="settings">Settings</button>
+    </nav>
+    <div class="topbar-right">
+      <button class="cmd-btn" id="open-cmd-btn" title="Shortcut: Ctrl+K">Jump <span class="mono">⌘K</span></button>
+      <button class="auth-pill locked" id="auth-status-btn">Session Locked</button>
+      <a class="cmd-btn" href="/" title="Open Gradio Classic UI">Classic UI</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="global-sre-banner" class="banner banner-healthy">
+      <div id="sre-banner-text">Connecting to runtime telemetry (/health)...</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-sm" id="btn-refresh-all">Refresh Live Data</button>
+        <button class="btn btn-sm btn-primary" id="btn-banner-unlock">Unlock Operator Session</button>
+      </div>
+    </div>
+
+    <!-- 1. OPERATIONS OVERVIEW -->
+    <section class="view active" id="view-operations">
+      <div class="view-header">
+        <div>
+          <h1>Operations Overview &amp; Live Telemetry</h1>
+          <p class="view-sub">Real-time data from FastAPI, Supabase PostgreSQL, DNS/AbstractAPI &amp; Groq Agents SDK.</p>
+        </div>
+        <span class="mono" id="last-sync-ts">Last synced: —</span>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card dark">
+          <div class="kpi-label">Verified CRM Records</div>
+          <div class="kpi-value" id="kpi-total-leads">—</div>
+          <div class="kpi-meta" id="kpi-db-backend">Awaiting /health</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">High-Intent Hot Leads</div>
+          <div class="kpi-value" id="kpi-hot-leads">—</div>
+          <div class="kpi-meta" id="kpi-warm-cold">Warm / Cold breakdown</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Avg BANT Score</div>
+          <div class="kpi-value" id="kpi-avg-score">—</div>
+          <div class="kpi-meta" id="kpi-ai-runtime">LLM provider &amp; model</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">HITL Queue &amp; Opt-Outs</div>
+          <div class="kpi-value" id="kpi-hitl-pending">—</div>
+          <div class="kpi-meta" id="kpi-email-relay">Email transport health</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Ingestion &amp; 4-Layer Verification Gateway</h2>
+            <span class="badge b-emerald">Live /api/lead/verify-and-process</span>
+          </div>
+          <div class="preset-row">
+            <button class="btn btn-sm" onclick="fillVerifyPreset('real')">Real: Paul @ Supabase</button>
+            <button class="btn btn-sm" onclick="fillVerifyPreset('fake')">Test Fake Domain (422)</button>
+            <button class="btn btn-sm" onclick="fillVerifyPreset('disposable')">Test Disposable (mailinator)</button>
+          </div>
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div><label class="lbl">Full Name</label><input class="inp" id="v-name" value="Paul Copplestone" /></div>
+            <div><label class="lbl">Work Email</label><input class="inp" id="v-email" value="paul@supabase.com" /></div>
+            <div><label class="lbl">Company</label><input class="inp" id="v-company" value="Supabase" /></div>
+            <div><label class="lbl">Role</label><input class="inp" id="v-role" value="CEO &amp; Co-Founder" /></div>
+            <div><label class="lbl">Industry</label><input class="inp" id="v-industry" value="Developer Tools / SaaS" /></div>
+            <div><label class="lbl">Stated Budget</label><input class="inp" id="v-budget" value="$50,000 ARR" /></div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <label style="font-size:12px;color:var(--ink-secondary);display:flex;align-items:center;gap:6px;">
+              <input type="checkbox" id="v-strict" checked /> Enforce HTTP 422 status on unverified lead (`?strict=true`)
+            </label>
+            <button class="btn btn-primary" id="btn-run-verify">Verify &amp; Qualify Lead</button>
+          </div>
+          <div class="well" id="verify-output">Ready. Enter or pick a preset and click "Verify &amp; Qualify Lead".</div>
+        </div>
+
+        <div>
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Pending HITL Snapshot</h2>
+              <button class="btn btn-sm" onclick="switchView('hitl')">Open HITL Console →</button>
+            </div>
+            <div id="ops-hitl-preview"><div class="view-sub">Unlock session to load pending approvals.</div></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Infrastructure &amp; Fallbacks</h2>
+              <button class="btn btn-sm" onclick="switchView('settings')">SRE Controls →</button>
+            </div>
+            <div id="ops-infra-list" style="display:grid;gap:8px;font-size:13px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Recent Pipeline Stream (Click Row for Lead 360°)</h2>
+          <button class="btn btn-sm" onclick="switchView('crm')">Open Full CRM Directory →</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <colgroup>
+              <col style="width:18%"><col style="width:24%"><col style="width:16%"><col style="width:14%"><col style="width:14%"><col style="width:14%">
+            </colgroup>
+            <thead><tr><th>Lead ID</th><th>Account &amp; Contact</th><th>Stage</th><th>Temp / BANT</th><th>Est. Deal</th><th>Compliance</th></tr></thead>
+            <tbody id="ops-leads-tbody"><tr><td colspan="6">Unlock Operator Session to load live PostgreSQL leads.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. N8N WORKFLOWS -->
+    <section class="view" id="view-workflows">
+      <div class="view-header">
+        <div>
+          <h1>n8n Workflow Orchestration &amp; Execution Console</h1>
+          <p class="view-sub">Execute hardened WF-01 through WF-06 pipelines via `/api/workflows/run`.</p>
+        </div>
+      </div>
+      <div class="grid-split">
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:10px;">Workflow Blueprints (WF-01..WF-06)</h2>
+          <div id="wf-list">Unlock session to list workflows.</div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title" id="wf-active-title">Select a Workflow (WF-01)</h2>
+            <button class="btn btn-primary" id="btn-run-workflow">Run Workflow Pipeline</button>
+          </div>
+          <label class="lbl">Lead Payload JSON</label>
+          <textarea class="inp" id="wf-payload">{
+  "full_name": "Ananya Iyer",
+  "company": "FinEdge Cloud",
+  "email": "ananya@finedge.io",
+  "role": "VP of Revenue Operations",
+  "industry": "FinTech SaaS",
+  "budget": "$60,000 ARR"
+}</textarea>
+          <label class="lbl" style="margin-top:12px;">Execution Trace &amp; AI Mode</label>
+          <div class="well" id="wf-output">Waiting for execution...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. ENTERPRISE CRM -->
+    <section class="view" id="view-crm">
+      <div class="view-header">
+        <div>
+          <h1>Enterprise CRM Directory &amp; Lead 360°</h1>
+          <p class="view-sub">Search live accounts, inspect DNC opt-out status, update stages, or export CSV.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn" id="btn-export-csv">Export Filtered CSV</button>
+          <button class="btn btn-primary" id="btn-toggle-new-lead">+ Register New Lead</button>
+        </div>
+      </div>
+
+      <div class="card" id="new-lead-panel" style="display:none;">
+        <div class="card-header"><h2 class="card-title">Register New Lead</h2></div>
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div><label class="lbl">Full Name</label><input class="inp" id="nl-name" placeholder="Priya Sharma" /></div>
+          <div><label class="lbl">Work Email</label><input class="inp" id="nl-email" placeholder="priya@acme.com" /></div>
+          <div><label class="lbl">Company</label><input class="inp" id="nl-company" placeholder="Acme Cloud" /></div>
+          <div><label class="lbl">Role</label><input class="inp" id="nl-role" placeholder="VP Sales" /></div>
+          <div><label class="lbl">Industry</label><input class="inp" id="nl-industry" placeholder="B2B SaaS" /></div>
+          <div><label class="lbl">Budget</label><input class="inp" id="nl-budget" placeholder="$45,000" /></div>
+        </div>
+        <button class="btn btn-primary" id="btn-create-lead">Commit Lead to CRM</button>
+        <span class="mono" id="nl-status" style="margin-left:10px;"></span>
+      </div>
+
+      <div class="card">
+        <div class="form-grid" style="grid-template-columns:2fr 1fr 1fr auto;margin-bottom:14px;">
+          <input class="inp" id="crm-search" placeholder="Search name, email, company, lead ID..." />
+          <select class="inp" id="crm-stage">
+            <option value="">All Stages</option>
+            <option>New Lead</option><option>Researching</option><option>Qualified</option>
+            <option>Contacted</option><option>Proposal Sent</option><option>Closed Won</option>
+          </select>
+          <select class="inp" id="crm-temp">
+            <option value="">All Temps</option>
+            <option>Hot</option><option>Warm</option><option>Cold</option>
+          </select>
+          <button class="btn" id="btn-reload-crm">Reload</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <colgroup>
+              <col style="width:17%"><col style="width:22%"><col style="width:14%"><col style="width:13%"><col style="width:17%"><col style="width:17%">
+            </colgroup>
+            <thead><tr><th>Lead ID</th><th>Account &amp; Contact</th><th>Stage</th><th>Temp · BANT</th><th>Est. Deal</th><th>Status / Email</th></tr></thead>
+            <tbody id="crm-tbody"><tr><td colspan="6">Unlock Operator Session to load CRM leads.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. HITL SUPERVISORY -->
+    <section class="view" id="view-hitl">
+      <div class="view-header">
+        <div>
+          <h1>Human-in-the-Loop (HITL) Supervisory Center</h1>
+          <p class="view-sub">Cryptographic approval gate with opt-out protection &amp; real delivery verification.</p>
+        </div>
+        <button class="btn" id="btn-reload-hitl">Refresh Queue</button>
+      </div>
+      <div class="grid-split">
+        <div>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Pending Queue (<span id="hitl-queue-count">0</span>)</h2></div>
+            <div id="hitl-queue-list">Unlock Operator Session to inspect queue.</div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Recent Decisions</h2></div>
+            <div id="hitl-history-list" style="font-size:12px;">—</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title" id="hitl-detail-title">Select an Approval Item</h2>
+            <span class="mono" id="hitl-detail-token">—</span>
+          </div>
+          <div id="hitl-warnings" style="margin-bottom:10px;"></div>
+          <label class="lbl">Draft Asset (Editable before Edit &amp; Approve)</label>
+          <textarea class="inp" id="hitl-draft-editor" style="min-height:220px;"></textarea>
+          <div class="form-grid" style="margin-top:10px;">
+            <div><label class="lbl">Reviewer Feedback</label><input class="inp" id="hitl-feedback" placeholder="Verified messaging & terms" /></div>
+            <div><label class="lbl">HITL Admin PIN / Token (Required to Authorize)</label><input class="inp" type="password" id="hitl-pin-input" placeholder="Uses Operator Token or separate HITL_ADMIN_PIN" /></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button class="btn btn-primary" onclick="submitHitlDecision('approve')">Approve &amp; Dispatch</button>
+            <button class="btn btn-dark" onclick="submitHitlDecision('edit')">Save Edit &amp; Dispatch</button>
+            <button class="btn btn-danger" onclick="submitHitlDecision('reject')">Reject Draft</button>
+          </div>
+          <div class="well" id="hitl-result" style="margin-top:12px;display:none;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. MULTI-AGENT SWARM -->
+    <section class="view" id="view-swarm">
+      <div class="view-header">
+        <div>
+          <h1>Autonomous Multi-Agent Sales Swarm</h1>
+          <p class="view-sub">Run Research, BANT Qualification, Email Writer, Objection Coach, or Full 5-Stage Swarm.</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:10px;">Target Prospect Context</h2>
+          <div class="form-grid" style="margin-bottom:12px;">
+            <div><label class="lbl">Full Name</label><input class="inp" id="sw-name" value="Marcus Vance" /></div>
+            <div><label class="lbl">Company</label><input class="inp" id="sw-company" value="Starlight Networks" /></div>
+            <div><label class="lbl">Email</label><input class="inp" id="sw-email" value="marcus@starlight.io" /></div>
+            <div><label class="lbl">Role</label><input class="inp" id="sw-role" value="CTO" /></div>
+            <div><label class="lbl">Industry</label><input class="inp" id="sw-industry" value="Cloud Infrastructure" /></div>
+            <div><label class="lbl">Budget</label><input class="inp" id="sw-budget" value="$120,000 ARR" /></div>
+          </div>
+          <label class="lbl">Objection Text (for Objection Coach)</label>
+          <input class="inp" id="sw-objection" value="We already run Salesforce and switching mid-quarter is too risky." style="margin-bottom:12px;" />
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary" onclick="runSwarmAction('full')">Execute Full Pipeline</button>
+            <button class="btn" onclick="runSwarmAction('research')">Research</button>
+            <button class="btn" onclick="runSwarmAction('qualify')">Qualify (BANT)</button>
+            <button class="btn" onclick="runSwarmAction('email')">Draft Email</button>
+            <button class="btn" onclick="runSwarmAction('objection')">Handle Objection</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Swarm Output &amp; Provider Attribution</h2>
+            <span class="badge b-neutral" id="sw-mode-badge">Idle</span>
+          </div>
+          <div class="well" id="sw-output" style="min-height:280px;">Select an agent action on the left to execute against live FastAPI endpoints.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. REVOPS ENGINE & AUDIT -->
+    <section class="view" id="view-revops">
+      <div class="view-header">
+        <div>
+          <h1>RevOps Engine, Battlecards &amp; Audit Log</h1>
+          <p class="view-sub">Competitive RAG battlecards, ROI simulator, deal-health telemetry, and persisted audit trail.</p>
+        </div>
+        <button class="btn" id="btn-reload-revops">Refresh RevOps &amp; Audit</button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">ROI Calculator &amp; Deal Health</h2></div>
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div><label class="lbl">SDR Team Size</label><input class="inp" type="number" id="roi-team" value="5" min="1" max="200" /></div>
+            <div><label class="lbl">Current CRM</label><select class="inp" id="roi-crm"><option>HubSpot</option><option>Salesforce</option><option>Pipedrive</option></select></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <button class="btn btn-primary btn-sm" id="btn-calc-roi">Calculate ROI</button>
+            <button class="btn btn-sm" id="btn-run-deal-health">Run Deal Health Audit</button>
+          </div>
+          <div class="well" id="revops-roi-out">Click Calculate ROI or Run Deal Health Audit.</div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Competitor Battlecards (RAG)</h2></div>
+          <div id="battlecard-tabs" class="preset-row"></div>
+          <div class="well" id="battlecard-out">Unlock session to load live battlecards.</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Persisted Database Audit Trail (/api/audit)</h2>
+          <span class="mono" id="audit-dnc-count">—</span>
+        </div>
+        <div class="well" id="audit-log-out">Unlock session to load persisted CRM activity audit entries.</div>
+      </div>
+    </section>
+
+    <!-- 7. SETTINGS & SRE -->
+    <section class="view" id="view-settings">
+      <div class="view-header">
+        <div>
+          <h1>Session Credentials &amp; Infrastructure SRE</h1>
+          <p class="view-sub">Browser session credentials stay strictly in `sessionStorage` and are never stored on disk or Git.</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:10px;">Operator Session Unlock</h2>
+          <label class="lbl">API Auth Token (`API_AUTH_TOKEN` — sent as `X-API-Key` header)</label>
+          <input class="inp" type="password" id="set-api-token" placeholder="Paste your API_AUTH_TOKEN" style="margin-bottom:10px;" />
+          <label class="lbl">Default HITL Admin PIN (`HITL_ADMIN_PIN` — optional if different from API token)</label>
+          <input class="inp" type="password" id="set-hitl-pin" placeholder="Paste your HITL_ADMIN_PIN" style="margin-bottom:12px;" />
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="btn-save-session">Save in Session &amp; Load Data</button>
+            <button class="btn" id="btn-clear-session">Lock &amp; Clear Session</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Database Persistence Sentinel</h2>
+            <button class="btn btn-primary btn-sm" id="btn-probe-db">Force Primary DB Probe</button>
+          </div>
+          <div class="well" id="sre-health-json">Loading /health...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Lead 360 Slide-Over Drawer -->
+  <div class="drawer-backdrop" id="lead-drawer-bg" onclick="if(event.target===this) closeLeadDrawer()">
+    <aside class="drawer">
+      <div class="card-header">
+        <h2 class="card-title" id="dr-title">Lead 360°</h2>
+        <button class="btn btn-sm" onclick="closeLeadDrawer()">Close ✕</button>
+      </div>
+      <div id="dr-meta" style="margin-bottom:12px;"></div>
+      <div class="form-grid" style="margin-bottom:12px;">
+        <div>
+          <label class="lbl">Update Pipeline Stage</label>
+          <select class="inp" id="dr-stage">
+            <option>New Lead</option><option>Researching</option><option>Qualified</option>
+            <option>Contacted</option><option>Proposal Sent</option><option>Closed Won</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:flex-end;">
+          <button class="btn btn-primary" id="dr-save-stage" style="width:100%;">Update Stage</button>
+        </div>
+      </div>
+      <label class="lbl">Full Record, Research, Emails &amp; Activity History</label>
+      <div class="well" id="dr-json" style="max-height:60vh;">Loading...</div>
+    </aside>
+  </div>
+
+  <!-- Operator Auth Modal -->
+  <div class="backdrop" id="auth-modal-bg" onclick="if(event.target===this) closeAuthModal()">
+    <div class="modal">
+      <div class="card-header">
+        <h2 class="card-title">Unlock SalesFlow Operator Session</h2>
+        <button class="btn btn-sm" onclick="closeAuthModal()">✕</button>
+      </div>
+      <p class="view-sub" style="margin-bottom:12px;">All `/api/*` routes fail closed for security. Enter your `API_AUTH_TOKEN` (saved only in this tab's `sessionStorage`) to unlock CRM, HITL, Swarm, Workflows, and RevOps.</p>
+      <label class="lbl">API Auth Token</label>
+      <input class="inp" type="password" id="modal-api-token" placeholder="Enter API_AUTH_TOKEN" style="margin-bottom:10px;" />
+      <label class="lbl">HITL Admin PIN (optional)</label>
+      <input class="inp" type="password" id="modal-hitl-pin" placeholder="Enter HITL_ADMIN_PIN" style="margin-bottom:14px;" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn" onclick="closeAuthModal()">Cancel</button>
+        <button class="btn btn-primary" id="modal-save-auth">Unlock &amp; Sync</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div class="backdrop" id="cmd-modal-bg" onclick="if(event.target===this) closeCmdModal()">
+    <div class="modal">
+      <div class="card-header">
+        <h2 class="card-title">Quick Jump Command Palette</h2>
+        <span class="mono">Esc to close</span>
+      </div>
+      <input class="inp" id="cmd-search" placeholder="Type module or action (e.g. CRM, HITL, Verify, Swarm, RevOps)..." style="margin-bottom:10px;" />
+      <div id="cmd-list" style="display:grid;gap:6px;"></div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      leads: [],
+      approvals: [],
+      history: [],
+      workflows: [],
+      selectedWf: 'WF-01',
+      selectedApprovalToken: null,
+      drawerLeadId: null,
+      health: null,
+      battlecards: {}
+    };
+
+    function escapeHtml(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function getToken() { return sessionStorage.getItem('sf_api_token') || ''; }
+    function getHitlPin() { return sessionStorage.getItem('sf_hitl_pin') || ''; }
+
+    function updateAuthBadge() {
+      const btn = document.getElementById('auth-status-btn');
+      const unlockBtn = document.getElementById('btn-banner-unlock');
+      if (getToken()) {
+        btn.textContent = 'Operator Unlocked';
+        btn.className = 'auth-pill unlocked';
+        if (unlockBtn) unlockBtn.textContent = 'Change Session Key';
+      } else {
+        btn.textContent = 'Session Locked';
+        btn.className = 'auth-pill locked';
+        if (unlockBtn) unlockBtn.textContent = 'Unlock Operator Session';
+      }
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
+      const tok = getToken();
+      if (tok && !headers['X-API-Key'] && !headers['Authorization']) {
+        headers['X-API-Key'] = tok;
+      }
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (_) { json = { raw: text }; }
+      return { ok: res.ok, status: res.status, data: json };
+    }
+
+    function switchView(viewId) {
+      document.querySelectorAll('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + viewId));
+      document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.view === viewId));
+      if (getToken()) {
+        if (viewId === 'crm' && !state.leads.length) loadLeads();
+        if (viewId === 'hitl') loadHitl();
+        if (viewId === 'workflows' && !state.workflows.length) loadWorkflows();
+        if (viewId === 'revops') loadRevops();
+      }
+    }
+    document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)));
+
+    async function loadHealth() {
+      const r = await apiFetch('/health');
+      const h = r.data || {};
+      state.health = h;
+      document.getElementById('last-sync-ts').textContent = 'Last synced: ' + new Date().toLocaleTimeString();
+      document.getElementById('sre-health-json').textContent = JSON.stringify(h, null, 2);
+      document.getElementById('kpi-total-leads').textContent = h.total_leads ?? '—';
+      document.getElementById('kpi-db-backend').textContent = `${h.database_backend || 'Unknown'} (${h.database_status || '—'})`;
+      document.getElementById('kpi-ai-runtime').textContent = `${h.ai_provider || 'ai'} · ${h.agent_model || 'default'}`;
+      document.getElementById('kpi-email-relay').textContent = `Transport: ${h.email_transport || 'sandbox'}`;
+
+      const banner = document.getElementById('global-sre-banner');
+      const bText = document.getElementById('sre-banner-text');
+      if (h.database_fallback_active) {
+        banner.className = 'banner banner-warn';
+        bText.innerHTML = `<strong>SRE Alert (Fallback Mode):</strong> Primary PostgreSQL recovering (retry in ${escapeHtml(h.retry_in_sec)}s). Writes go to SQLite WAL and auto-reconcile on recovery.`;
+      } else if (h.status === 'healthy') {
+        banner.className = 'banner banner-healthy';
+        bText.innerHTML = `<strong>System Healthy:</strong> ${escapeHtml(h.database_backend)} connected (${escapeHtml(h.total_leads)} leads) · Email: <code>${escapeHtml(h.email_transport)}</code> · AI: <code>${escapeHtml(h.ai_provider)} / ${escapeHtml(h.agent_model)}</code>`;
+      } else {
+        banner.className = 'banner banner-err';
+        bText.textContent = 'Health probe warning: ' + JSON.stringify(h);
+      }
+
+      document.getElementById('ops-infra-list').innerHTML = [
+        `<div style="display:flex;justify-content:space-between;"><span>Database</span><span class="badge ${h.database_fallback_active ? 'b-amber' : 'b-emerald'}">${escapeHtml(h.database_backend || '—')}</span></div>`,
+        `<div style="display:flex;justify-content:space-between;"><span>AI Runtime</span><span class="badge b-neutral">${escapeHtml(h.ai_provider || '—')} · ${escapeHtml(h.agent_model || '—')}</span></div>`,
+        `<div style="display:flex;justify-content:space-between;"><span>Email Transport</span><span class="badge b-emerald">${escapeHtml(h.email_transport || 'sandbox')}</span></div>`,
+        `<div style="display:flex;justify-content:space-between;"><span>AbstractAPI Verification</span><span class="badge ${h.abstract_api_configured ? 'b-emerald' : 'b-amber'}">${h.abstract_api_configured ? 'Configured' : 'DNS-Only Fallback'}</span></div>`
+      ].join('');
+    }
+
+    async function loadMetricsAndStats() {
+      if (!getToken()) return;
+      const r = await apiFetch('/api/metrics');
+      if (!r.ok) return;
+      const m = r.data || {};
+      const p = m.pipeline || {};
+      const hitl = m.hitl || {};
+      document.getElementById('kpi-total-leads').textContent = p.total_leads ?? '0';
+      document.getElementById('kpi-hot-leads').textContent = p.hot_leads ?? '0';
+      document.getElementById('kpi-warm-cold').textContent = `${p.warm_leads || 0} Warm · ${p.cold_leads || 0} Cold`;
+      document.getElementById('kpi-avg-score').textContent = `${p.avg_score ?? 0} / 100`;
+      document.getElementById('kpi-hitl-pending').textContent = `${hitl.pending_count ?? 0} Pending`;
+      document.getElementById('nav-hitl-count').textContent = hitl.pending_count ?? 0;
+      document.getElementById('kpi-email-relay').textContent = `${hitl.approval_rate_pct || 0}% HITL approval · ${(m.compliance || {}).unsubscribed_count || 0} DNC opt-outs`;
+    }
+
+    function renderLeadRow(l) {
+      const tempClass = l.lead_temperature === 'Hot' ? 'b-red' : (l.lead_temperature === 'Warm' ? 'b-amber' : 'b-neutral');
+      const dnc = l.unsubscribed ? '<span class="badge b-red">UNSUBSCRIBED</span>' : '<span class="badge b-emerald">Active</span>';
+      return `<tr class="clickable" onclick="openLeadDrawer('${escapeHtml(l.lead_id)}')">
+        <td class="mono">${escapeHtml(l.lead_id)}</td>
+        <td><strong>${escapeHtml(l.company)}</strong><br><span style="color:var(--ink-secondary);font-size:12px;">${escapeHtml(l.full_name)} · ${escapeHtml(l.role || '')}</span></td>
+        <td><span class="badge b-neutral">${escapeHtml(l.pipeline_stage)}</span></td>
+        <td><span class="badge ${tempClass}">${escapeHtml(l.lead_temperature)}</span> <span class="mono num">${escapeHtml(l.composite_score || 0)}</span></td>
+        <td class="mono num">${escapeHtml(l.estimated_deal_size || l.budget || '—')}</td>
+        <td>${dnc}</td>
+      </tr>`;
+    }
+
+    async function loadLeads() {
+      if (!getToken()) return;
+      const stage = document.getElementById('crm-stage')?.value || '';
+      const temp = document.getElementById('crm-temp')?.value || '';
+      const qs = new URLSearchParams({ limit: '200' });
+      if (stage) qs.set('stage', stage);
+      if (temp) qs.set('temperature', temp);
+      const r = await apiFetch('/api/leads?' + qs.toString());
+      if (!r.ok) {
+        document.getElementById('ops-leads-tbody').innerHTML = `<tr><td colspan="6">Error (${r.status}): ${escapeHtml(r.data?.detail || 'Auth required')}</td></tr>`;
+        return;
+      }
+      state.leads = r.data.leads || [];
+      renderFilteredLeads();
+      const top8 = state.leads.slice(0, 8);
+      document.getElementById('ops-leads-tbody').innerHTML = top8.length ? top8.map(renderLeadRow).join('') : '<tr><td colspan="6">No leads found.</td></tr>';
+    }
+
+    function renderFilteredLeads() {
+      const q = (document.getElementById('crm-search')?.value || '').trim().toLowerCase();
+      const filtered = state.leads.filter(l => {
+        if (!q) return true;
+        return [l.lead_id, l.full_name, l.company, l.email, l.industry].some(x => String(x || '').toLowerCase().includes(q));
+      });
+      document.getElementById('crm-tbody').innerHTML = filtered.length ? filtered.map(renderLeadRow).join('') : '<tr><td colspan="6">No matching leads.</td></tr>';
+    }
+    document.getElementById('crm-search')?.addEventListener('input', renderFilteredLeads);
+    document.getElementById('crm-stage')?.addEventListener('change', loadLeads);
+    document.getElementById('crm-temp')?.addEventListener('change', loadLeads);
+    document.getElementById('btn-reload-crm')?.addEventListener('click', loadLeads);
+
+    function csvSafeCell(val) {
+      let s = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    document.getElementById('btn-export-csv')?.addEventListener('click', () => {
+      if (!state.leads.length) return alert('Unlock session and load leads first.');
+      const headers = ['lead_id','full_name','email','company','role','pipeline_stage','lead_temperature','composite_score','estimated_deal_size','unsubscribed'];
+      const lines = [headers.join(',')].concat(state.leads.map(l => headers.map(h => csvSafeCell(l[h])).join(',')));
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'salesflow_crm_export.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    async function openLeadDrawer(leadId) {
+      state.drawerLeadId = leadId;
+      document.getElementById('lead-drawer-bg').classList.add('open');
+      document.getElementById('dr-title').textContent = 'Lead 360° · ' + leadId;
+      document.getElementById('dr-json').textContent = 'Fetching full CRM profile...';
+      const r = await apiFetch('/api/leads/' + encodeURIComponent(leadId));
+      if (!r.ok) {
+        document.getElementById('dr-json').textContent = JSON.stringify(r.data, null, 2);
+        return;
+      }
+      const lead = r.data.lead || {};
+      document.getElementById('dr-stage').value = lead.pipeline_stage || 'New Lead';
+      document.getElementById('dr-meta').innerHTML = `<strong>${escapeHtml(lead.full_name)}</strong> · ${escapeHtml(lead.company)}<br><span class="mono">${escapeHtml(lead.email)}</span>`;
+      document.getElementById('dr-json').textContent = JSON.stringify(r.data, null, 2);
+    }
+    function closeLeadDrawer() { document.getElementById('lead-drawer-bg').classList.remove('open'); }
+    document.getElementById('dr-save-stage')?.addEventListener('click', async () => {
+      if (!state.drawerLeadId) return;
+      const stage = document.getElementById('dr-stage').value;
+      const r = await apiFetch('/api/leads/' + encodeURIComponent(state.drawerLeadId) + '/stage', {
+        method: 'PATCH', body: JSON.stringify({ stage })
+      });
+      if (r.ok) { await loadLeads(); openLeadDrawer(state.drawerLeadId); } else { alert(JSON.stringify(r.data)); }
+    });
+
+    function fillVerifyPreset(kind) {
+      if (kind === 'real') {
+        document.getElementById('v-name').value = 'Paul Copplestone';
+        document.getElementById('v-email').value = 'paul@supabase.com';
+        document.getElementById('v-company').value = 'Supabase';
+        document.getElementById('v-role').value = 'CEO & Co-Founder';
+        document.getElementById('v-industry').value = 'Developer Tools / SaaS';
+        document.getElementById('v-budget').value = '$50,000 ARR';
+      } else if (kind === 'fake') {
+        document.getElementById('v-name').value = 'Fake Tester';
+        document.getElementById('v-email').value = 'lead@nonexistent-fake-domain-xyz123.com';
+        document.getElementById('v-company').value = 'Nowhere Corp';
+        document.getElementById('v-role').value = 'VP Sales';
+        document.getElementById('v-budget').value = '$25,000';
+      } else {
+        document.getElementById('v-name').value = 'Burner Lead';
+        document.getElementById('v-email').value = 'spam@mailinator.com';
+        document.getElementById('v-company').value = 'Disposable Test Co';
+      }
+    }
+    document.getElementById('btn-run-verify')?.addEventListener('click', async () => {
+      if (!getToken()) return openAuthModal();
+      const out = document.getElementById('verify-output');
+      out.textContent = 'Running DNS / MX / AbstractAPI / Astra BANT pipeline...';
+      const strict = document.getElementById('v-strict').checked;
+      const body = {
+        full_name: document.getElementById('v-name').value,
+        email: document.getElementById('v-email').value,
+        company: document.getElementById('v-company').value,
+        role: document.getElementById('v-role').value,
+        industry: document.getElementById('v-industry').value,
+        budget: document.getElementById('v-budget').value,
+        strict_http: strict
+      };
+      const r = await apiFetch('/api/lead/verify-and-process' + (strict ? '?strict=true' : ''), {
+        method: 'POST', body: JSON.stringify(body)
+      });
+      out.textContent = `HTTP ${r.status}\n` + JSON.stringify(r.data, null, 2);
+      if (r.ok) { loadLeads(); loadMetricsAndStats(); }
+    });
+
+    async function loadHitl() {
+      if (!getToken()) return;
+      const [pRes, hRes] = await Promise.all([apiFetch('/api/hitl/pending'), apiFetch('/api/hitl/history')]);
+      state.approvals = (pRes.data && pRes.data.approvals) || [];
+      state.history = (hRes.data && hRes.data.history) || [];
+      document.getElementById('hitl-queue-count').textContent = state.approvals.length;
+      document.getElementById('nav-hitl-count').textContent = state.approvals.length;
+
+      document.getElementById('ops-hitl-preview').innerHTML = state.approvals.slice(0, 2).map(a => `
+        <div class="queue-item" onclick="switchView('hitl'); selectApproval('${escapeHtml(a.approval_token)}')">
+          <div style="display:flex;justify-content:space-between;gap:6px;">
+            <span class="mono">${escapeHtml(a.approval_token)}</span>
+            <span class="badge ${a.unsubscribed ? 'b-red' : 'b-emerald'}">${a.unsubscribed ? 'DNC Blocked' : escapeHtml(a.ai_confidence_score + '% Conf')}</span>
+          </div>
+          <div style="font-weight:600;margin-top:4px;">${escapeHtml(a.title)}</div>
+        </div>
+      `).join('') || '<div class="view-sub">No pending HITL items.</div>';
+
+      document.getElementById('hitl-queue-list').innerHTML = state.approvals.map(a => `
+        <button class="queue-item ${state.selectedApprovalToken === a.approval_token ? 'selected' : ''}" onclick="selectApproval('${escapeHtml(a.approval_token)}')">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="mono">${escapeHtml(a.approval_token)}</span>
+            <span class="badge b-neutral">${escapeHtml(a.ai_confidence_score)}% Conf</span>
+          </div>
+          <div style="font-weight:600;margin:4px 0;">${escapeHtml(a.title)}</div>
+          <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(a.lead_company)} · ${escapeHtml(a.deal_amount || '—')} ${a.unsubscribed ? '· ⛔ DNC' : ''}</div>
+        </button>
+      `).join('') || '<div class="view-sub">Queue is empty.</div>';
+
+      document.getElementById('hitl-history-list').innerHTML = state.history.slice(0, 5).map(h =>
+        `<div style="padding:6px 0;border-bottom:1px solid var(--bg-low);"><span class="mono">${escapeHtml(h.approval_token)}</span> · <strong>${escapeHtml(h.status)}</strong></div>`
+      ).join('') || 'No history.';
+
+      if (state.approvals.length && (!state.selectedApprovalToken || !state.approvals.some(a => a.approval_token === state.selectedApprovalToken))) {
+        selectApproval(state.approvals[0].approval_token);
+      }
+    }
+
+    function selectApproval(token) {
+      state.selectedApprovalToken = token;
+      const item = state.approvals.find(a => a.approval_token === token);
+      if (!item) return;
+      document.getElementById('hitl-detail-title').textContent = item.title;
+      document.getElementById('hitl-detail-token').textContent = `${item.approval_token} · ${item.lead_email || 'No email'}`;
+      document.getElementById('hitl-draft-editor').value = item.ai_draft || '';
+      const warns = [];
+      if (item.unsubscribed) warns.push('<div class="banner banner-err">⛔ Recipient is on the Do-Not-Contact list (/unsubscribe). Outbound send will be blocked!</div>');
+      if (String(item.ai_draft || '').includes('tell us manual lead triage')) {
+        warns.push('<div class="banner banner-warn">⚠ Notice: This draft was created with deterministic template fallback. Review personalization before approving.</div>');
+      }
+      document.getElementById('hitl-warnings').innerHTML = warns.join('');
+      document.querySelectorAll('#hitl-queue-list .queue-item').forEach(el => {
+        el.classList.toggle('selected', el.textContent.includes(token));
+      });
+    }
+
+    async function submitHitlDecision(action) {
+      if (!getToken()) return openAuthModal();
+      if (!state.selectedApprovalToken) return alert('Select a pending item first.');
+      const pin = document.getElementById('hitl-pin-input').value.trim() || getHitlPin() || getToken();
+      const endpoint = action === 'reject' ? '/api/hitl/reject' : (action === 'edit' ? '/api/hitl/edit' : '/api/hitl/approve');
+      const r = await apiFetch(endpoint, {
+        method: 'POST',
+        headers: { 'X-API-Key': pin },
+        body: JSON.stringify({
+          token: state.selectedApprovalToken,
+          feedback: document.getElementById('hitl-feedback').value.trim(),
+          edited_text: document.getElementById('hitl-draft-editor').value
+        })
+      });
+      const resEl = document.getElementById('hitl-result');
+      resEl.style.display = 'block';
+      resEl.textContent = `HTTP ${r.status}\n` + JSON.stringify(r.data, null, 2);
+      if (r.ok) { loadHitl(); loadMetricsAndStats(); }
+    }
+    document.getElementById('btn-reload-hitl')?.addEventListener('click', loadHitl);
+
+    async function loadWorkflows() {
+      if (!getToken()) return;
+      const r = await apiFetch('/api/workflows');
+      if (!r.ok) return;
+      state.workflows = r.data.workflows || [];
+      document.getElementById('wf-list').innerHTML = state.workflows.map(w => `
+        <button class="queue-item ${state.selectedWf === w.id ? 'selected' : ''}" onclick="selectWorkflow('${escapeHtml(w.id)}')">
+          <div class="mono">${escapeHtml(w.id)} · ${escapeHtml(w.endpoint)}</div>
+          <div style="font-weight:600;margin:3px 0;">${escapeHtml(w.name)}</div>
+          <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(w.description)}</div>
+        </button>
+      `).join('');
+    }
+    function selectWorkflow(id) {
+      state.selectedWf = id;
+      document.getElementById('wf-active-title').textContent = 'Run Workflow · ' + id;
+      loadWorkflows();
+    }
+    document.getElementById('btn-run-workflow')?.addEventListener('click', async () => {
+      if (!getToken()) return openAuthModal();
+      const out = document.getElementById('wf-output');
+      out.textContent = `Running ${state.selectedWf}...`;
+      let parsed = {};
+      try { parsed = JSON.parse(document.getElementById('wf-payload').value); }
+      catch (e) { out.textContent = 'Invalid JSON payload: ' + e.message; return; }
+      const r = await apiFetch('/api/workflows/run', {
+        method: 'POST', body: JSON.stringify({ workflow_id: state.selectedWf, data: parsed })
+      });
+      out.textContent = `HTTP ${r.status}\n` + JSON.stringify(r.data, null, 2);
+    });
+
+    async function runSwarmAction(kind) {
+      if (!getToken()) return openAuthModal();
+      const out = document.getElementById('sw-output');
+      const badge = document.getElementById('sw-mode-badge');
+      out.textContent = 'Executing ' + kind + ' agent...';
+      badge.textContent = 'Running...';
+      const lead = {
+        full_name: document.getElementById('sw-name').value,
+        company: document.getElementById('sw-company').value,
+        email: document.getElementById('sw-email').value,
+        role: document.getElementById('sw-role').value,
+        industry: document.getElementById('sw-industry').value,
+        budget: document.getElementById('sw-budget').value,
+      };
+      let r;
+      if (kind === 'objection') {
+        r = await apiFetch('/api/objection/handle', { method: 'POST', body: JSON.stringify({ objection_text: document.getElementById('sw-objection').value, lead_context: lead }) });
+      } else if (kind === 'email') {
+        r = await apiFetch('/api/email', { method: 'POST', body: JSON.stringify({ full_name: lead.full_name, company: lead.company, email: lead.email, role: lead.role, industry: lead.industry }) });
+      } else {
+        const path = kind === 'research' ? '/api/research' : (kind === 'qualify' ? '/api/qualify' : '/api/pipeline/full');
+        r = await apiFetch(path, { method: 'POST', body: JSON.stringify(lead) });
+      }
+      const fallback = r.data?.fallback_mode || r.data?.ai_meta?.fallback_mode;
+      badge.className = 'badge ' + (fallback ? 'b-amber' : (r.ok ? 'b-emerald' : 'b-red'));
+      badge.textContent = fallback ? 'Fallback Mode' : (r.ok ? 'Live LLM OK' : 'Error HTTP ' + r.status);
+      out.textContent = JSON.stringify(r.data, null, 2);
+    }
+
+    async function loadRevops() {
+      if (!getToken()) return;
+      const [bcRes, auRes] = await Promise.all([apiFetch('/api/battlecards'), apiFetch('/api/audit?limit=25')]);
+      if (bcRes.ok) {
+        state.battlecards = bcRes.data.battlecards || {};
+        const keys = Object.keys(state.battlecards);
+        document.getElementById('battlecard-tabs').innerHTML = keys.map(k => `<button class="btn btn-sm" onclick="showBattlecard('${escapeHtml(k)}')">${escapeHtml(k)}</button>`).join('');
+        if (keys.length) showBattlecard(keys[0]);
+      }
+      if (auRes.ok) {
+        document.getElementById('audit-dnc-count').textContent = `${auRes.data.count || 0} recent events · ${auRes.data.unsubscribed_count || 0} DNC opt-outs`;
+        document.getElementById('audit-log-out').textContent = JSON.stringify(auRes.data.activities || [], null, 2);
+      }
+    }
+    function showBattlecard(k) {
+      document.getElementById('battlecard-out').textContent = JSON.stringify(state.battlecards[k] || {}, null, 2);
+    }
+    document.getElementById('btn-calc-roi')?.addEventListener('click', async () => {
+      if (!getToken()) return openAuthModal();
+      const t = document.getElementById('roi-team').value || 5;
+      const c = document.getElementById('roi-crm').value || 'HubSpot';
+      const r = await apiFetch(`/api/roi-calculator?team_size=${encodeURIComponent(t)}&current_crm=${encodeURIComponent(c)}`);
+      document.getElementById('revops-roi-out').textContent = JSON.stringify(r.data, null, 2);
+    });
+    document.getElementById('btn-run-deal-health')?.addEventListener('click', async () => {
+      if (!getToken()) return openAuthModal();
+      const r = await apiFetch('/api/deal-health');
+      document.getElementById('revops-roi-out').textContent = JSON.stringify(r.data, null, 2);
+    });
+    document.getElementById('btn-reload-revops')?.addEventListener('click', loadRevops);
+
+    document.getElementById('btn-toggle-new-lead')?.addEventListener('click', () => {
+      const p = document.getElementById('new-lead-panel');
+      p.style.display = p.style.display === 'none' ? 'block' : 'none';
+    });
+    document.getElementById('btn-create-lead')?.addEventListener('click', async () => {
+      if (!getToken()) return openAuthModal();
+      const r = await apiFetch('/api/leads', {
+        method: 'POST',
+        body: JSON.stringify({
+          full_name: document.getElementById('nl-name').value,
+          email: document.getElementById('nl-email').value,
+          company: document.getElementById('nl-company').value,
+          role: document.getElementById('nl-role').value,
+          industry: document.getElementById('nl-industry').value,
+          budget: document.getElementById('nl-budget').value
+        })
+      });
+      document.getElementById('nl-status').textContent = r.ok ? 'Saved: ' + (r.data.lead_id || 'OK') : 'Error ' + r.status;
+      if (r.ok) loadLeads();
+    });
+
+    document.getElementById('btn-probe-db')?.addEventListener('click', async () => {
+      if (!getToken()) return openAuthModal();
+      const r = await apiFetch('/api/db/probe', { method: 'POST' });
+      document.getElementById('sre-health-json').textContent = JSON.stringify(r.data, null, 2);
+      loadHealth();
+    });
+
+    // Auth Modal & Settings wiring
+    function openAuthModal() {
+      document.getElementById('modal-api-token').value = getToken();
+      document.getElementById('modal-hitl-pin').value = getHitlPin();
+      document.getElementById('auth-modal-bg').classList.add('open');
+    }
+    function closeAuthModal() { document.getElementById('auth-modal-bg').classList.remove('open'); }
+    function saveSessionCreds(tok, pin) {
+      if (tok) sessionStorage.setItem('sf_api_token', tok); else sessionStorage.removeItem('sf_api_token');
+      if (pin) sessionStorage.setItem('sf_hitl_pin', pin); else sessionStorage.removeItem('sf_hitl_pin');
+      updateAuthBadge();
+      refreshAll();
+    }
+    document.getElementById('auth-status-btn').addEventListener('click', openAuthModal);
+    document.getElementById('btn-banner-unlock').addEventListener('click', openAuthModal);
+    document.getElementById('modal-save-auth').addEventListener('click', () => {
+      saveSessionCreds(document.getElementById('modal-api-token').value.trim(), document.getElementById('modal-hitl-pin').value.trim());
+      closeAuthModal();
+    });
+    document.getElementById('btn-save-session').addEventListener('click', () => {
+      saveSessionCreds(document.getElementById('set-api-token').value.trim(), document.getElementById('set-hitl-pin').value.trim());
+    });
+    document.getElementById('btn-clear-session').addEventListener('click', () => {
+      saveSessionCreds('', '');
+      document.getElementById('set-api-token').value = '';
+      document.getElementById('set-hitl-pin').value = '';
+    });
+
+    // Command Palette (Ctrl+K)
+    const CMD_ITEMS = [
+      { label: 'Operations Overview & 422 Verifier', view: 'operations' },
+      { label: 'n8n Workflow Execution Console (WF-01..06)', view: 'workflows' },
+      { label: 'Enterprise CRM Directory & CSV Export', view: 'crm' },
+      { label: 'HITL Supervisory Approval Queue', view: 'hitl' },
+      { label: 'Multi-Agent Swarm Pipeline', view: 'swarm' },
+      { label: 'RevOps Battlecards, ROI & Database Audit', view: 'revops' },
+      { label: 'Settings, API Token & SRE Probe', view: 'settings' }
+    ];
+    function openCmdModal() {
+      document.getElementById('cmd-modal-bg').classList.add('open');
+      renderCmdList('');
+      setTimeout(() => document.getElementById('cmd-search').focus(), 20);
+    }
+    function closeCmdModal() { document.getElementById('cmd-modal-bg').classList.remove('open'); }
+    function renderCmdList(q) {
+      const f = CMD_ITEMS.filter(i => i.label.toLowerCase().includes(q.toLowerCase()));
+      document.getElementById('cmd-list').innerHTML = f.map(i =>
+        `<button class="btn" style="justify-content:flex-start;" onclick="switchView('${i.view}'); closeCmdModal();">${escapeHtml(i.label)}</button>`
+      ).join('');
+    }
+    document.getElementById('open-cmd-btn').addEventListener('click', openCmdModal);
+    document.getElementById('cmd-search').addEventListener('input', e => renderCmdList(e.target.value));
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmdModal(); }
+      if (e.key === 'Escape') { closeCmdModal(); closeAuthModal(); closeLeadDrawer(); }
+    });
+
+    async function refreshAll() {
+      await loadHealth();
+      if (getToken()) {
+        await Promise.all([loadMetricsAndStats(), loadLeads(), loadHitl()]);
+      }
+    }
+    document.getElementById('btn-refresh-all').addEventListener('click', refreshAll);
+
+    updateAuthBadge();
+    refreshAll();
+  </script>
+</body>
+</html>

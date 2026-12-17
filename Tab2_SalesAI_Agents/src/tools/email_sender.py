@@ -183,16 +183,35 @@ def _send_via_apps_script(
             allow_redirects=True,
         )
         if resp.status_code == 200:
+            try:
+                body_json = resp.json()
+            except Exception:
+                body_json = None
+            is_ok = isinstance(body_json, dict) and (
+                body_json.get("ok") is True
+                or body_json.get("sent") is True
+                or str(body_json.get("status", "")).lower() in ("ok", "sent", "success")
+            )
+            if is_ok:
+                return {
+                    "success": True,
+                    "transport": "apps_script",
+                    "message_id": f"gas-{int(datetime.now().timestamp())}",
+                    "sent_to": to_email,
+                    "subject": subject,
+                    "sender": from_name,
+                    "host": "script.google.com",
+                    "sent_at": datetime.now().isoformat(),
+                    "status": "LIVE_DELIVERED_GMAIL_HTTPS",
+                }
+            detail = (
+                body_json.get("error") if isinstance(body_json, dict) else resp.text[:200]
+            ) or "Apps Script returned HTTP 200 without ok:true confirmation (possible login page or quota error)"
             return {
-                "success": True,
+                "success": False,
                 "transport": "apps_script",
-                "message_id": f"gas-{int(datetime.now().timestamp())}",
-                "sent_to": to_email,
-                "subject": subject,
-                "sender": from_name,
-                "host": "script.google.com",
+                "error": f"Apps Script delivery unconfirmed: {detail}",
                 "sent_at": datetime.now().isoformat(),
-                "status": "LIVE_DELIVERED_GMAIL_HTTPS",
             }
         return {
             "success": False,
@@ -284,12 +303,28 @@ def send_email(
     from_name: str = "",
     reply_to: str = "",
     cc: Optional[List[str]] = None,
-    attachments: Optional[List[str]] = None
+    attachments: Optional[List[str]] = None,
+    respect_opt_out: bool = True,
 ) -> Dict:
-    """Send a real email via SendGrid (primary) or SMTP TLS/SSL (fallback), or sandbox if unconfigured."""
+    """Send a real email via SendGrid/Brevo/Apps Script or SMTP TLS/SSL, honoring opt-out Do-Not-Contact consent."""
     cfg = get_smtp_config()
     if not _validate_email(to_email):
         return {"success": False, "error": f"Invalid email address: {to_email}"}
+
+    if respect_opt_out:
+        try:
+            from tools.crm_database import is_email_unsubscribed
+            if is_email_unsubscribed(to_email):
+                return {
+                    "success": False,
+                    "blocked": True,
+                    "transport": "opt_out_guard",
+                    "status": "BLOCKED_UNSUBSCRIBED",
+                    "error": f"Recipient '{to_email}' has unsubscribed (Do-Not-Contact).",
+                    "sent_at": datetime.now().isoformat(),
+                }
+        except Exception:
+            pass
 
     if not cfg["enabled"]:
         return {
@@ -351,6 +386,11 @@ def send_email(
             return gas_res
 
     if not cfg["smtp_enabled"]:
+        if attachments:
+            return {
+                "success": False,
+                "error": "Email attachments require SMTP_USER/SMTP_PASSWORD; active HTTPS email transport does not support file attachments.",
+            }
         return {"success": False, "error": "Configured HTTPS email transport failed and SMTP fallback is not set."}
 
     try:
@@ -511,7 +551,7 @@ def send_admin_alert_email(lead: Dict, verification: Dict, qualification: Dict) 
         f"Verification: {verification.get('verified_status')} ({v_score}/100)\n"
         f"BANT: {bant_score}/100 ({qualification.get('lead_temperature', 'Cold')})"
     )
-    return send_email(to_email=admin_to, subject=subject, html_body=body_html, plain_text=plain)
+    return send_email(to_email=admin_to, subject=subject, html_body=body_html, plain_text=plain, respect_opt_out=False)
 
 
 def send_hitl_approval_email(manager_email: str, approval_item: Dict, app_base_url: str = "") -> Dict:

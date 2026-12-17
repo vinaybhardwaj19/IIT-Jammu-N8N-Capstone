@@ -111,7 +111,7 @@ class LoopEngineeringEngine:
         # ── ITERATIONS 2..N: Deficit-Driven Evaluate -> Refine Loop ───────────────
         from .outreach_evaluator_agent import SPAM_TRIGGER_WORDS, ROBOTIC_CLICHES
         try:
-            from .base import call_ai, get_last_ai_meta
+            from .base import call_ai, get_last_ai_meta, pluralize_role, possessive_name
         except (ImportError, ValueError):
             from salesai_agents.base import call_ai, get_last_ai_meta
 
@@ -184,7 +184,7 @@ class LoopEngineeringEngine:
                     refined_sub = f"{company} speed-to-lead?"
                     refined_body = (
                         f"<p>Hi {first_name},</p>"
-                        f"<p>Saw your work at {company}. Many {role}s tell us slow lead replies hurt sales.</p>"
+                        f"<p>Saw your work at {company}. Many {pluralize_role(role)} tell us slow lead replies hurt sales.</p>"
                         f"<p>SalesFlow scores and routes inbound leads in two seconds. It cuts triage time by 80%.</p>"
                         f"<p>Open to a quick 10-minute chat this Thursday?</p>"
                         f"<p>Best,<br>Vinay Bhardwaj</p>"

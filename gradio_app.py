@@ -8445,6 +8445,7 @@ def build_gradio_app():
               <button type="button" class="sf-zoom-btn" data-zoom-target="app" data-zoom-action="in" aria-label="Zoom in">+</button>
               <button type="button" class="sf-zoom-btn sf-zoom-reset" data-zoom-target="app" data-zoom-action="reset">↺</button>
             </div>
+            <a href="/stitch" class="ops-nav-link" style="background:#047857;color:#ffffff;border:1px solid #10b981;font-weight:700;" title="Open Google Stitch Graphite &amp; Emerald Workbench">Stitch UI</a>
             <button type="button" data-sf-cmd-open="1" class="ops-nav-link" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);cursor:pointer;" title="Quick Command Palette (Ctrl+K)">⌘K Jump</button>
             <a href="/docs" class="ops-nav-link">API</a>
             <a href="https://github.com/vinaybhardwaj19/IIT-Jammu-N8N-Capstone" target="_blank" rel="noreferrer" class="ops-nav-link ops-nav-github" title="GitHub">

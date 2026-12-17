@@ -1519,6 +1519,128 @@ def test_crm_directory_lookup_xss_escape_and_safe_csv_export():
             os.remove(test_db_path)
 
 
+def test_sales_reliability_apps_script_dnc_copy_and_stitch_endpoints(monkeypatch):
+    """Verify Apps Script strict ok check, DNC opt-out enforcement, role pluralization, and Stitch/audit APIs."""
+    from fastapi.testclient import TestClient
+    import api_server
+    import app as unified_app
+    from tools import crm_database as crm_module
+    from tools import email_sender as es
+    from salesai_agents.base import pluralize_role, possessive_name, generate_high_load_fallback
+
+    # 1. Role pluralization & possessive grammar
+    assert pluralize_role("VP of Sales") == "VP of Sales leaders"
+    assert pluralize_role("CTO") == "CTOs"
+    assert possessive_name("TechVision Solutions") == "TechVision Solutions'"
+    fb_json = generate_high_load_fallback(
+        "Write the email and return JSON.\nName: Priya\nCompany: TechVision Solutions\nRole: VP of Sales\nIndustry: SaaS"
+    )
+    assert "Saless" not in fb_json
+    assert "Solutions's" not in fb_json
+
+    # 2. Apps Script transport rejects HTTP 200 HTML error/login pages and accepts ok:true JSON
+    class _FakeResp:
+        def __init__(self, status_code, text, json_val=None):
+            self.status_code = status_code
+            self.text = text
+            self._json = json_val
+        def json(self):
+            if self._json is None:
+                raise ValueError("not json")
+            return self._json
+
+    monkeypatch.setattr("tools.email_sender.requests.post", lambda *a, **k: _FakeResp(200, "<html>Login required</html>"))
+    bad_gas = es._send_via_apps_script("a@b.com", "Sub", "<p>Hi</p>", "Hi", "Sender", "https://script.google.com/exec")
+    assert bad_gas["success"] is False
+    assert "unconfirmed" in bad_gas["error"].lower()
+
+    monkeypatch.setattr("tools.email_sender.requests.post", lambda *a, **k: _FakeResp(200, '{"ok":false,"error":"quota"}', {"ok": False, "error": "quota"}))
+    err_gas = es._send_via_apps_script("a@b.com", "Sub", "<p>Hi</p>", "Hi", "Sender", "https://script.google.com/exec")
+    assert err_gas["success"] is False
+
+    monkeypatch.setattr("tools.email_sender.requests.post", lambda *a, **k: _FakeResp(200, '{"ok":true}', {"ok": True}))
+    ok_gas = es._send_via_apps_script("a@b.com", "Sub", "<p>Hi</p>", "Hi", "Sender", "https://script.google.com/exec")
+    assert ok_gas["success"] is True
+
+    # 3. Signed /unsubscribe persists DNC & blocks HITL dispatch + stage advancement
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-dnc-stitch-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        monkeypatch.setenv("API_AUTH_TOKEN", "test-stitch-api-token")
+        monkeypatch.setenv("UNSUBSCRIBE_SECRET", "test-unsub-secret-stitch")
+        crm_module.upsert_lead({
+            "lead_id": "LEAD-DNC-1",
+            "full_name": "Opted Out Lead",
+            "company": "OptOut Co",
+            "email": "optout@optoutco.example",
+            "pipeline_stage": "Qualified",
+        })
+        item = crm_module.create_approval_request(
+            lead_id="LEAD-DNC-1",
+            item_type="cold_email",
+            title="Outreach Approval — OptOut Co",
+            lead_name="Opted Out Lead",
+            lead_company="OptOut Co",
+            lead_email="optout@optoutco.example",
+            deal_amount="$45,000",
+            ai_draft="Hi, following up on OptOut Co pipeline acceleration.",
+        )
+        sig = es.sign_unsubscribe_email("optout@optoutco.example")
+
+        client = TestClient(api_server.app)
+        unsub_resp = client.get(f"/unsubscribe?email=optout@optoutco.example&sig={sig}")
+        assert unsub_resp.status_code == 200
+        assert crm_module.is_email_unsubscribed("optout@optoutco.example") is True
+
+        headers = {"X-API-Key": "test-stitch-api-token"}
+        leads_resp = client.get("/api/leads", headers=headers).json()
+        assert leads_resp["leads"][0]["unsubscribed"] is True
+
+        pending_resp = client.get("/api/hitl/pending", headers=headers).json()
+        assert pending_resp["approvals"][0]["unsubscribed"] is True
+
+        # Approving HITL for an unsubscribed recipient must block dispatch & NOT advance stage
+        dec = crm_module.process_approval_decision(item["approval_token"], decision="approve")
+        assert dec["success"] is True
+        assert dec["dispatched"] is False
+        assert dec["dispatch_details"]["status"] == "BLOCKED_UNSUBSCRIBED"
+        assert crm_module.get_lead("LEAD-DNC-1")["pipeline_stage"] == "Qualified"
+
+        # 4. New API endpoints + /stitch portal + fail-closed checks
+        assert client.get("/api/audit").status_code == 401
+        assert client.get("/api/metrics").status_code == 401
+        audit = client.get("/api/audit", headers=headers)
+        assert audit.status_code == 200
+        assert audit.json()["unsubscribed_count"] == 1
+
+        metrics = client.get("/api/metrics", headers=headers)
+        assert metrics.status_code == 200
+        assert metrics.json()["compliance"]["unsubscribed_count"] == 1
+
+        wfs = client.get("/api/workflows", headers=headers)
+        assert wfs.status_code == 200
+        assert wfs.json()["count"] == 6
+
+        wf_run = client.post("/api/workflows/run", headers=headers, json={
+            "workflow_id": "WF-01",
+            "data": {"full_name": "Stitch Tester", "company": "Test Co", "email": "stitch@test.example"}
+        })
+        assert wf_run.status_code == 200
+        assert wf_run.json()["status"] == "processed"
+
+        unified_client = TestClient(unified_app.app)
+        stitch_page = unified_client.get("/stitch")
+        assert stitch_page.status_code == 200
+        assert "SalesFlow AI — Graphite" in stitch_page.text
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+
 
 
 

@@ -75,12 +75,101 @@ def _mark_pg_failure(dsn: str, exc: Exception) -> None:
     _reset_pg_pool(dsn)
 
 
+def sync_sqlite_fallback_to_postgres() -> Dict[str, int]:
+    """Reconcile leads and opt-outs buffered in local SQLite WAL back into PostgreSQL once healthy."""
+    stats = {"synced_leads": 0, "synced_unsubscribes": 0}
+    if not is_postgres_active() or not os.path.exists(DB_PATH):
+        return stats
+    with _PG_STATE_LOCK:
+        if _pg_recovery_active:
+            return stats
+    dsn = _get_postgres_url()
+    sqlite_conn = None
+    pg_conn = None
+    try:
+        sqlite_conn = _sqlite_wal_connect()
+        pg_conn = _PgConnectionAdapter(dsn)
+        try:
+            sq_leads = sqlite_conn.execute("SELECT * FROM leads").fetchall()
+        except Exception:
+            sq_leads = []
+        for row in sq_leads:
+            rec = dict(row)
+            lid = rec.get("lead_id")
+            if not lid:
+                continue
+            exists = pg_conn.execute("SELECT 1 FROM leads WHERE lead_id=?", (lid,)).fetchone()
+            if not exists:
+                pg_conn.execute(
+                    """
+                    INSERT INTO leads (
+                        lead_id, full_name, role, email, phone, company, industry, website, budget,
+                        source, notes, pipeline_stage, lead_temperature, composite_score,
+                        deal_probability, estimated_deal_size, assigned_to, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        lid, rec.get("full_name", ""), rec.get("role", ""), rec.get("email", ""),
+                        rec.get("phone", ""), rec.get("company", ""), rec.get("industry", ""),
+                        rec.get("website", ""), rec.get("budget", ""), rec.get("source", ""),
+                        rec.get("notes", ""), rec.get("pipeline_stage", "New Lead"),
+                        rec.get("lead_temperature", "Cold"), rec.get("composite_score", 0),
+                        rec.get("deal_probability", 0), rec.get("estimated_deal_size", ""),
+                        rec.get("assigned_to", "Unassigned"), rec.get("created_at", datetime.now().isoformat()),
+                        rec.get("updated_at", datetime.now().isoformat()),
+                    ),
+                )
+                stats["synced_leads"] += 1
+        try:
+            sq_unsubs = sqlite_conn.execute("SELECT email, reason, created_at FROM unsubscribed_emails").fetchall()
+        except Exception:
+            sq_unsubs = []
+        for u in sq_unsubs:
+            u_dict = dict(u)
+            em = (u_dict.get("email") or "").strip().lower()
+            if not em:
+                continue
+            exists = pg_conn.execute("SELECT 1 FROM unsubscribed_emails WHERE email=?", (em,)).fetchone()
+            if not exists:
+                pg_conn.execute(
+                    "INSERT INTO unsubscribed_emails (email, reason, created_at) VALUES (?, ?, ?)",
+                    (em, u_dict.get("reason", "sqlite_sync"), u_dict.get("created_at", datetime.now().isoformat())),
+                )
+                stats["synced_unsubscribes"] += 1
+        if stats["synced_leads"] or stats["synced_unsubscribes"]:
+            pg_conn.commit()
+    except Exception:
+        try:
+            if pg_conn is not None:
+                pg_conn.rollback()
+        except Exception:
+            pass
+    finally:
+        if sqlite_conn is not None:
+            try:
+                sqlite_conn.close()
+            except Exception:
+                pass
+        if pg_conn is not None:
+            try:
+                pg_conn.close()
+            except Exception:
+                pass
+    return stats
+
+
 def _mark_pg_healthy() -> None:
     global _pg_circuit_open_until, _pg_last_error, _pg_recovery_active
     with _PG_STATE_LOCK:
+        was_recovering = _pg_recovery_active
         _pg_circuit_open_until = 0.0
         _pg_last_error = ""
         _pg_recovery_active = False
+    if was_recovering:
+        try:
+            sync_sqlite_fallback_to_postgres()
+        except Exception:
+            pass
 
 
 def _sqlite_wal_connect():
@@ -579,6 +668,12 @@ def init_database(force: bool = False):
 
         CREATE INDEX IF NOT EXISTS idx_rate_limit_scope_key_ts
             ON rate_limit_events(scope, client_key, created_at);
+
+        CREATE TABLE IF NOT EXISTS unsubscribed_emails (
+            email       TEXT PRIMARY KEY,
+            reason      TEXT DEFAULT 'user_unsubscribe',
+            created_at  TEXT
+        );
         """)
         conn.commit()
         _db_initialized = True
@@ -750,6 +845,72 @@ def update_lead_stage(lead_id: str, stage: str, temperature: str = None, score: 
     conn.commit()
     conn.close()
     return True
+
+
+def get_recent_activities(limit: int = 50) -> List[Dict]:
+    """Return most recent CRM & pipeline audit activity rows."""
+    init_database()
+    conn = get_connection()
+    safe_limit = max(1, min(int(limit), 500))
+    rows = conn.execute(
+        "SELECT * FROM activities ORDER BY id DESC LIMIT ?",
+        (safe_limit,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def record_unsubscribe(email: str, reason: str = "user_unsubscribe") -> bool:
+    """Persist an email address on the permanent Do-Not-Contact opt-out list."""
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return False
+    init_database()
+    conn = get_connection()
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM unsubscribed_emails WHERE email=?", (clean,)
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO unsubscribed_emails (email, reason, created_at) VALUES (?, ?, ?)",
+                (clean, (reason or "user_unsubscribe")[:200], datetime.now().isoformat()),
+            )
+            conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def is_email_unsubscribed(email: str) -> bool:
+    """Check whether an email address has opted out of outreach."""
+    clean = (email or "").strip().lower()
+    if not clean:
+        return False
+    init_database()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM unsubscribed_emails WHERE email=?", (clean,)
+        ).fetchone()
+        return bool(row)
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def get_unsubscribed_emails() -> set[str]:
+    """Return the set of lowercased opted-out email addresses."""
+    init_database()
+    conn = get_connection()
+    try:
+        rows = conn.execute("SELECT email FROM unsubscribed_emails").fetchall()
+        return {str(dict(r)["email"]).strip().lower() for r in rows if dict(r).get("email")}
+    except Exception:
+        return set()
+    finally:
+        conn.close()
 
 
 def get_lead(lead_id: str) -> Optional[Dict]:
@@ -1187,7 +1348,38 @@ def process_approval_decision(
     """, (new_status, feedback, reviewed_by, final_draft, now, rec["id"]))
     conn.commit()
     
-    # Audit log entry
+    # Dispatch outbound email BEFORE advancing CRM pipeline stage so failed sends don't mark lead Contacted
+    dispatch_result = None
+    dispatch_ok = True
+    if "Approved" in new_status and rec.get("lead_email"):
+        target_email = str(rec["lead_email"]).strip()
+        if is_email_unsubscribed(target_email):
+            dispatch_result = {
+                "success": False,
+                "blocked": True,
+                "status": "BLOCKED_UNSUBSCRIBED",
+                "error": f"Blocked: {target_email} is on the Unsubscribed / Do-Not-Contact list.",
+            }
+            dispatch_ok = False
+        else:
+            try:
+                from tools.email_sender import send_email
+                subject = f"{rec['title']}"
+                import html
+                safe_draft_html = html.escape(final_draft)
+                html_content = f"<h3>SalesFlow AI — Verified Commercial Document</h3>\n<pre>{safe_draft_html}</pre>"
+                dispatch_result = send_email(
+                    to_email=target_email,
+                    subject=subject,
+                    html_body=html_content,
+                    plain_text=final_draft,
+                )
+                dispatch_ok = bool(dispatch_result and dispatch_result.get("success"))
+            except Exception as e:
+                dispatch_result = {"success": False, "status": "DISPATCH_FALLBACK", "error": str(e)}
+                dispatch_ok = False
+
+    # Audit log & stage update reflect real dispatch outcome
     lead_id = rec.get("lead_id")
     if lead_id:
         activity_type = "hitl_approved" if "Approved" in new_status else "hitl_rejected"
@@ -1202,36 +1394,24 @@ def process_approval_decision(
             reviewed_by,
             now
         ))
-        
-        # If approved proposal or email, advance lead CRM pipeline stage
+
         if "Approved" in new_status:
-            target_stage = "Proposal Sent" if rec["item_type"] == "proposal" else "Contacted"
-            c.execute("""
-                UPDATE leads
-                SET pipeline_stage = ?, updated_at = ?
-                WHERE lead_id = ?
-            """, (target_stage, now, lead_id))
-            
+            if dispatch_ok:
+                target_stage = "Proposal Sent" if rec["item_type"] == "proposal" else "Contacted"
+                c.execute("""
+                    UPDATE leads
+                    SET pipeline_stage = ?, updated_at = ?
+                    WHERE lead_id = ?
+                """, (target_stage, now, lead_id))
+            else:
+                err_txt = (dispatch_result or {}).get("error", "Email dispatch failed")
+                c.execute("""
+                    INSERT INTO activities (lead_id, activity_type, description, outcome, performed_by, created_at)
+                    VALUES (?, 'email_dispatch_failed', ?, 'failed', ?, ?)
+                """, (lead_id, f"Dispatch failed on HITL approval: {err_txt}", reviewed_by, now))
+
         conn.commit()
-        
-    # If approved and an email address is present, send live dispatch via SMTP
-    dispatch_result = None
-    if "Approved" in new_status and rec.get("lead_email"):
-        try:
-            from tools.email_sender import send_email
-            subject = f"{rec['title']}"
-            import html
-            safe_draft_html = html.escape(final_draft)
-            html_content = f"<h3>SalesFlow AI — Verified Commercial Document</h3>\n<pre>{safe_draft_html}</pre>"
-            dispatch_result = send_email(
-                to_email=rec["lead_email"],
-                subject=subject,
-                html_body=html_content,
-                plain_text=final_draft
-            )
-        except Exception as e:
-            dispatch_result = {"status": "DISPATCH_FALLBACK", "error": str(e)}
-            
+
     conn.close()
     return {
         "success": True,
@@ -1240,7 +1420,7 @@ def process_approval_decision(
         "decision": new_status,
         "reviewed_by": reviewed_by,
         "feedback": feedback,
-        "dispatched": bool(dispatch_result),
+        "dispatched": bool("Approved" in new_status and dispatch_result and dispatch_ok),
         "dispatch_details": dispatch_result,
         "decided_at": now
     }

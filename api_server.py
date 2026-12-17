@@ -64,7 +64,8 @@ from tools.crm_database import (
     update_lead_stage, init_database, log_activity, get_activities,
     get_pending_approvals, get_approval_history, process_approval_decision,
     create_approval_request, seed_default_hitl_queue, get_approval_by_token,
-    consume_rate_limit, probe_primary_postgres
+    consume_rate_limit, probe_primary_postgres, record_unsubscribe,
+    is_email_unsubscribed, get_unsubscribed_emails, get_recent_activities,
 )
 from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
@@ -243,6 +244,11 @@ def get_resume():
 @app.get("/explainer", response_class=FileResponse)
 def get_explainer():
     return FileResponse(os.path.join(ROOT, "STUDENT_EXPLAINER.html"))
+
+@app.get("/stitch", response_class=FileResponse)
+def get_stitch_ui():
+    """Serve the live Google Stitch Graphite & Emerald Revenue Workbench."""
+    return FileResponse(os.path.join(ROOT, "STITCH_PORTAL.html"))
 
 # ── Agent Pool ────────────────────────────────────────────────
 _agents: Dict = {}
@@ -434,14 +440,19 @@ def health_check():
 
 @app.get("/unsubscribe", response_class=HTMLResponse)
 def unsubscribe_page(email: str = "", sig: str = ""):
-    """Signed opt-out landing page for outreach compliance links."""
+    """Signed opt-out landing page for outreach compliance links (persists DNC record)."""
     import html as html_lib
     if not verify_unsubscribe_signature(email, sig):
         raise HTTPException(status_code=403, detail="Invalid or missing unsubscribe signature.")
-    safe_email = html_lib.escape(email.strip())
+    clean_email = email.strip()
+    try:
+        record_unsubscribe(clean_email, reason="signed_unsubscribe_link")
+    except Exception:
+        pass
+    safe_email = html_lib.escape(clean_email)
     return HTMLResponse(
         f"<html><body style='font-family:sans-serif;max-width:520px;margin:60px auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;'>"
-        f"<h2>Unsubscribed</h2><p><strong>{safe_email}</strong> has been opted out of SalesFlow AI outreach.</p>"
+        f"<h2>Unsubscribed</h2><p><strong>{safe_email}</strong> has been permanently opted out of SalesFlow AI outreach.</p>"
         f"</body></html>"
     )
 
@@ -1008,9 +1019,13 @@ def run_full_pipeline(req: PipelineRequest):
 
 @app.get("/api/leads", dependencies=[Depends(require_api_auth)])
 def list_leads(stage: Optional[str] = None, temperature: Optional[str] = None, limit: int = 50):
-    """Get all leads with optional filters."""
+    """Get all leads with optional filters and Do-Not-Contact opt-out flags."""
     try:
         leads = get_all_leads(stage=stage, temperature=temperature, limit=limit)
+        dnc_set = get_unsubscribed_emails()
+        for ld in leads:
+            em = (ld.get("email") or "").strip().lower()
+            ld["unsubscribed"] = bool(em and em in dnc_set)
         return {"leads": leads, "count": len(leads), "timestamp": datetime.now().isoformat()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1097,12 +1112,102 @@ def revenue_forecast():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/audit", dependencies=[Depends(require_api_auth)])
+def audit_trail(limit: int = 50):
+    """Return recent persisted CRM activities, opt-out count, and DB backend status."""
+    try:
+        activities = get_recent_activities(limit=limit)
+        dnc_set = get_unsubscribed_emails()
+        return {
+            "activities": activities,
+            "count": len(activities),
+            "unsubscribed_count": len(dnc_set),
+            "database": get_db_backend_info(),
+            "timestamp": datetime.now().isoformat(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/metrics", dependencies=[Depends(require_api_auth)])
+def platform_metrics():
+    """Aggregate pipeline KPIs, HITL queue metrics, email relay health, and DB SRE state."""
+    try:
+        stats = get_pipeline_stats()
+        pending = get_pending_approvals()
+        history = get_approval_history()
+        dnc_set = get_unsubscribed_emails()
+        smtp = get_smtp_status()
+        db_info = get_db_backend_info()
+        approved_cnt = sum(1 for h in history if "approved" in str(h.get("status", "")).lower())
+        rejected_cnt = sum(1 for h in history if "rejected" in str(h.get("status", "")).lower())
+        total_decided = approved_cnt + rejected_cnt
+        return {
+            "pipeline": stats,
+            "hitl": {
+                "pending_count": len(pending),
+                "total_decisions": total_decided,
+                "approved_count": approved_cnt,
+                "rejected_count": rejected_cnt,
+                "approval_rate_pct": round((approved_cnt / total_decided) * 100, 1) if total_decided else 0.0,
+            },
+            "compliance": {"unsubscribed_count": len(dnc_set)},
+            "email_transport": smtp,
+            "database": db_info,
+            "timestamp": datetime.now().isoformat(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/workflows", dependencies=[Depends(require_api_auth)])
+def list_workflows():
+    """List Tab 1 n8n workflows metadata for Stitch UI & integrations."""
+    workflows = [
+        {"id": "WF-01", "name": "Lead Capture & Registration", "endpoint": "/webhook/n8n", "file": "01_lead_capture_workflow.json", "description": "Normalize payload, verify email/domain, deduplicate & commit CRM record."},
+        {"id": "WF-02", "name": "Lead Scoring & BANT Qualification", "endpoint": "/webhook/n8n", "file": "02_lead_qualification_ai_workflow.json", "description": "Run AI BANT scoring (Budget/Authority/Need/Timeline) & temperature routing."},
+        {"id": "WF-03", "name": "Sales Rep Assignment & CRM Update", "endpoint": "/webhook/n8n", "file": "03_crm_update_routing_workflow.json", "description": "Route qualified leads to AE/SDR owner & sync stage transitions."},
+        {"id": "WF-04", "name": "Automated Follow-ups & Scheduler", "endpoint": "/webhook/n8n", "file": "04_automated_followup_workflow.json", "description": "5-touch cadence generation, opt-out guard, and calendar prep."},
+        {"id": "WF-05", "name": "Proposal Generation & HITL Approval", "endpoint": "/webhook/n8n", "file": "05_proposal_hitl_approval_workflow.json", "description": "Generate commercial proposal & enqueue cryptographic HITL review token."},
+        {"id": "WF-06", "name": "Sales Dashboard & Weekly Analytics", "endpoint": "/webhook/n8n", "file": "06_sales_dashboard_analytics_workflow.json", "description": "Aggregate pipeline velocity, deal health & RevOps telemetry."},
+    ]
+    return {"workflows": workflows, "count": len(workflows)}
+
+
+@app.post("/api/workflows/run", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
+def execute_workflow_api(payload: N8NWebhookPayload):
+    """Execute a local deterministic/AI workflow pipeline (WF-01..WF-06) with rate limiting & auth."""
+    wf_id = (payload.workflow_id or payload.action or "WF-01").strip().upper()
+    if wf_id not in {"WF-01", "WF-02", "WF-03", "WF-04", "WF-05", "WF-06"}:
+        raise HTTPException(status_code=400, detail=f"Unsupported workflow_id '{wf_id}'. Expected WF-01..WF-06.")
+    lead_data = dict(payload.data or payload.lead or {})
+    if not lead_data:
+        extra = {k: v for k, v in payload.__dict__.items() if k not in ("action", "workflow_id", "data", "lead", "source")}
+        lead_data = extra
+    try:
+        res = run_node_pipeline(wf_id, lead_data, is_live_webhook=False, send_live_smtp=False)
+        return {"status": "processed", "workflow": wf_id, **res}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/db/probe", dependencies=[Depends(require_api_auth)])
+def probe_database_endpoint():
+    """Force a primary PostgreSQL SRE health probe and reconcile buffered fallback rows if back online."""
+    return {"database": probe_primary_postgres(force=True), "timestamp": datetime.now().isoformat()}
+
+
 # ── Human-in-the-Loop (HITL) Supervisory Endpoints ─────────────
 
 @app.get("/api/hitl/pending", dependencies=[Depends(require_api_auth)])
 def list_pending_approvals():
-    """List all AI-generated assets pending human review and sign-off."""
-    return {"pending_count": len(get_pending_approvals()), "approvals": get_pending_approvals()}
+    """List all AI-generated assets pending human review and sign-off, enriched with DNC opt-out status."""
+    approvals = get_pending_approvals()
+    dnc_set = get_unsubscribed_emails()
+    for item in approvals:
+        em = (item.get("lead_email") or "").strip().lower()
+        item["unsubscribed"] = bool(em and em in dnc_set)
+    return {"pending_count": len(approvals), "approvals": approvals}
 
 @app.get("/api/hitl/history", dependencies=[Depends(require_api_auth)])
 def list_approval_history():

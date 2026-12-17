@@ -7,6 +7,21 @@ def _tag_fallback_payload(payload: dict, reason: str = "high_load_or_no_provider
     return json.dumps(payload)
 
 
+def pluralize_role(role: str) -> str:
+    """Format a B2B job title cleanly for plural copy without producing 'VP of Saless'."""
+    clean = " ".join(str(role or "Sales Leader").strip().split()) or "Sales Leader"
+    lower = clean.lower()
+    if " of " in lower or " for " in lower or lower.endswith(("s", "x", "z", "ch", "sh", "leaders", "leads", "teams")):
+        return clean if lower.endswith(("leaders", "teams")) else f"{clean} leaders"
+    return f"{clean}s"
+
+
+def possessive_name(name: str) -> str:
+    """Format English possessive cleanly (e.g., \"TechVision Solutions'\" instead of \"TechVision Solutions's\")."""
+    clean = str(name or "your team").strip() or "your team"
+    return f"{clean}'" if clean.lower().endswith("s") else f"{clean}'s"
+
+
 def _extract_prompt_field(prompt: str, *labels: str, default: str = "") -> str:
     import re
     for label in labels:
@@ -181,19 +196,21 @@ def generate_high_load_fallback(prompt: str, system: str = "", reason: str = "hi
 
     # 3. Email Writing & Cadences
     elif is_email or "email" in lower_prompt or "cadence" in lower_prompt or "subject_line" in lower_prompt:
+        role_plural = pluralize_role(role)
+        co_poss = possessive_name(company)
         return _tag_fallback_payload({
             "subject_line_a": f"{company} speed-to-lead?",
-            "subject_line_b": f"Quick idea for {company}'s {industry} pipeline",
-            "email_body": f"<p>Hi {first_name},</p><p>Noticed {company}'s focus on scaling {industry} sales operations. Many {role}s tell us manual lead triage slows down high-intent replies.</p><p>Our autonomous SDR pipeline qualifies and routes inbound leads in under 90 seconds.</p><p>Open to a quick 10-minute chat this Thursday?</p><p>Best regards,<br>SalesAI SDR Team</p>",
-            "plain_text_version": f"Hi {first_name},\n\nNoticed {company}'s focus on scaling {industry} sales operations. Many {role}s tell us manual lead triage slows down high-intent replies.\n\nOur autonomous SDR pipeline qualifies and routes inbound leads in under 90 seconds.\n\nOpen to a quick 10-minute chat this Thursday?\n\nBest regards,\nSalesAI SDR Team",
+            "subject_line_b": f"Quick idea for {co_poss} {industry} pipeline",
+            "email_body": f"<p>Hi {first_name},</p><p>Noticed {co_poss} focus on scaling {industry} sales operations. Many {role_plural} tell us manual lead triage slows down high-intent replies.</p><p>Our autonomous SDR pipeline qualifies and routes inbound leads in under 90 seconds.</p><p>Open to a quick 10-minute chat this Thursday?</p><p>Best regards,<br>SalesAI SDR Team</p>",
+            "plain_text_version": f"Hi {first_name},\n\nNoticed {co_poss} focus on scaling {industry} sales operations. Many {role_plural} tell us manual lead triage slows down high-intent replies.\n\nOur autonomous SDR pipeline qualifies and routes inbound leads in under 90 seconds.\n\nOpen to a quick 10-minute chat this Thursday?\n\nBest regards,\nSalesAI SDR Team",
             "linkedin_message": f"Hi {first_name}, saw your work as {role} at {company}. We built an autonomous agent pipeline that cuts lead triage time by 80% — would love to connect!",
             "cta": "Open to a quick 10-minute chat this Thursday?",
             "personalization_used": f"{company} ({industry}) growth and {role} speed-to-lead priorities",
             "subject": f"{company} speed-to-lead?",
-            "cold_email": f"Hi {first_name},\n\nNoticed {company}'s focus on scaling {industry} sales operations. Our autonomous SDR pipeline qualifies and routes inbound leads in under 90 seconds.\n\nOpen to a quick 10-minute chat this Thursday?\n\nBest regards,\nSalesAI SDR Team",
-            "follow_up_1": f"Hi {first_name}, checking in to see if automating {company}'s inbound lead triage is on your radar this quarter.",
+            "cold_email": f"Hi {first_name},\n\nNoticed {co_poss} focus on scaling {industry} sales operations. Our autonomous SDR pipeline qualifies and routes inbound leads in under 90 seconds.\n\nOpen to a quick 10-minute chat this Thursday?\n\nBest regards,\nSalesAI SDR Team",
+            "follow_up_1": f"Hi {first_name}, checking in to see if automating {co_poss} inbound lead triage is on your radar this quarter.",
             "value_add": f"Sharing our benchmark report on autonomous {industry} sales qualification pipelines.",
-            "break_up": f"Final note, {first_name} — let me know if scaling {company}'s sales automation becomes a priority next quarter."
+            "break_up": f"Final note, {first_name} — let me know if scaling {co_poss} sales automation becomes a priority next quarter."
         }, reason)
 
     # 4. Objection Handling
