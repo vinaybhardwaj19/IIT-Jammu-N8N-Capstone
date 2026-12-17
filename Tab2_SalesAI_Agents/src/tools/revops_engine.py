@@ -16,9 +16,9 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 
 try:
-    from tools.crm_database import get_all_leads, update_lead_stage, get_connection, estimate_deal_amount
+    from tools.crm_database import get_all_leads, update_lead_stage, get_connection, estimate_deal_amount, get_db_backend_info
 except ImportError:
-    from ..tools.crm_database import get_all_leads, update_lead_stage, get_connection, estimate_deal_amount
+    from ..tools.crm_database import get_all_leads, update_lead_stage, get_connection, estimate_deal_amount, get_db_backend_info
 
 
 # ══════════════════════════════════════════════════════════════
@@ -133,7 +133,7 @@ def generate_kanban_board_html() -> str:
                 <div style="font-size: 26px; font-weight: 800; color: #7c3aed; margin-top: 3px; letter-spacing: -0.02em;">{avg_score:.1f} <span style="font-size: 12px; color: #64748b; font-weight: 500;">/ 100</span></div>
             </div>
             <div style="background: #ffffff; padding: 16px 18px; border-radius: 12px; color: #0f172a; border: 1.5px solid #e2e8f0; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);">
-                <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.06em;">SQLite WAL Ingestion</div>
+                <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.06em;">{html_lib.escape(get_db_backend_info().get('backend', 'SQLite WAL'))}</div>
                 <div style="font-size: 26px; font-weight: 800; color: #059669; margin-top: 3px; letter-spacing: -0.02em;">&lt; 2.4ms <span style="font-size: 12px; color: #64748b; font-weight: 500;">zero lock</span></div>
             </div>
         </div>

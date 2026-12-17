@@ -318,14 +318,14 @@ def render_crm_directory_html(
                 t_bg, t_fg = "#f1f5f9", "#475569"
 
             tr_parts.append(
-                f"<tr style='border-bottom:1px solid #e2e8f0;font-size:12.5px;'>"
-                f"<td style='padding:10px 12px;font-family:monospace;font-size:11px;color:#2563eb;font-weight:700;white-space:nowrap;'>{lid}</td>"
-                f"<td style='padding:10px 12px;'><strong style='color:#0f172a;'>{name}</strong><br><span style='font-size:11px;color:#64748b;'>{role}</span></td>"
-                f"<td style='padding:10px 12px;'><strong style='color:#1e293b;'>{comp}</strong><br><span style='font-size:11px;color:#64748b;'>{ind}</span></td>"
-                f"<td style='padding:10px 12px;font-family:monospace;font-size:11.5px;color:#334155;'>{email}</td>"
-                f"<td style='padding:10px 12px;white-space:nowrap;'><span style='background:{t_bg};color:{t_fg};padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>{escape(temp)} · {score}/100</span></td>"
-                f"<td style='padding:10px 12px;font-weight:600;color:#334155;white-space:nowrap;'>{stage}</td>"
-                f"<td style='padding:10px 12px;font-weight:700;color:#059669;white-space:nowrap;'>{deal}</td>"
+                f"<tr style='border-bottom:1px solid #e2e8f0;font-size:12px;'>"
+                f"<td style='font-family:monospace;font-size:11px;color:#2563eb;font-weight:700;'>{lid}</td>"
+                f"<td><strong style='color:#0f172a;'>{name}</strong><br><span style='font-size:11px;color:#64748b;'>{role}</span></td>"
+                f"<td><strong style='color:#1e293b;'>{comp}</strong><br><span style='font-size:11px;color:#64748b;'>{ind}</span></td>"
+                f"<td style='font-family:monospace;font-size:11px;color:#334155;'>{email}</td>"
+                f"<td><span style='background:{t_bg};color:{t_fg};padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;display:inline-block;'>{escape(temp)} · {score}/100</span></td>"
+                f"<td style='font-weight:600;color:#334155;'>{stage}</td>"
+                f"<td style='font-weight:700;color:#059669;'>{deal}</td>"
                 f"</tr>"
             )
         body_html = "".join(tr_parts)
@@ -342,16 +342,20 @@ def render_crm_directory_html(
         </div>
       </div>
       <div style="overflow-x:auto;max-height:480px;overflow-y:auto;">
-        <table style="width:100%;border-collapse:collapse;text-align:left;table-layout:auto;border:0 !important;border-radius:0 !important;">
+        <table class="sf-dir-table">
+          <colgroup>
+            <col style="width:17%;"><col style="width:15%;"><col style="width:14%;"><col style="width:19%;">
+            <col style="width:12%;"><col style="width:10%;"><col style="width:13%;">
+          </colgroup>
           <thead style="position:sticky;top:0;background:#f8fafc;z-index:2;border-bottom:2px solid #cbd5e1;">
-            <tr style="font-size:10.5px;color:#475569;text-transform:uppercase;letter-spacing:0.04em;">
-              <th style="padding:9px 10px;white-space:nowrap;">Lead ID</th>
-              <th style="padding:9px 10px;white-space:nowrap;">Contact</th>
-              <th style="padding:9px 10px;white-space:nowrap;">Company</th>
-              <th style="padding:9px 10px;white-space:nowrap;">Email</th>
-              <th style="padding:9px 10px;white-space:nowrap;">Temp / BANT</th>
-              <th style="padding:9px 10px;white-space:nowrap;">Stage</th>
-              <th style="padding:9px 10px;white-space:nowrap;">Est. Deal</th>
+            <tr>
+              <th>Lead ID</th>
+              <th>Contact</th>
+              <th>Company</th>
+              <th>Email</th>
+              <th>Temp / BANT</th>
+              <th>Stage</th>
+              <th>Est. Deal</th>
             </tr>
           </thead>
           <tbody>{body_html}</tbody>
@@ -6714,6 +6718,29 @@ button[role="tab"].selected {
 }
 button[role="tab"][aria-selected="true"]::after {
   display: none !important;
+}
+
+/* ── Compact responsive CRM Directory table (fits 100% without clipping) ── */
+table.sf-dir-table {
+  width: 100% !important;
+  min-width: 780px;
+  table-layout: fixed !important;
+  border-collapse: collapse !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  display: table !important;
+}
+table.sf-dir-table th {
+  padding: 9px 8px !important;
+  font-size: 10.5px !important;
+  white-space: nowrap !important;
+}
+table.sf-dir-table td {
+  padding: 9px 8px !important;
+  font-size: 12px !important;
+  word-break: break-word !important;
+  overflow-wrap: anywhere !important;
+  vertical-align: middle !important;
 }
 
 /* ── Responsive hero ── */
