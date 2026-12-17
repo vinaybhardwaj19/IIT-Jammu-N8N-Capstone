@@ -63,7 +63,8 @@ from tools.crm_database import (
     get_all_leads, get_pipeline_stats, upsert_lead, get_lead,
     update_lead_stage, init_database, log_activity, get_activities,
     get_pending_approvals, get_approval_history, process_approval_decision,
-    create_approval_request, seed_default_hitl_queue, get_approval_by_token
+    create_approval_request, seed_default_hitl_queue, get_approval_by_token,
+    consume_rate_limit
 )
 from tools.email_sender import (
     send_cold_email, send_and_log_cold_email, send_admin_alert_email,
@@ -124,6 +125,26 @@ def require_api_auth(
 
 
 require_hitl_auth = require_api_auth
+
+
+def rate_limit_expensive(request: Request) -> None:
+    """Enforce persistent SQLite/PostgreSQL sliding-window rate limits on expensive AI/email/webhook routes."""
+    limit = max(1, int(os.getenv("API_RATE_LIMIT_PER_MIN", "30")))
+    window = max(1, int(os.getenv("API_RATE_LIMIT_WINDOW_SEC", "60")))
+    client_host = request.client.host if request.client and request.client.host else "unknown"
+    client_key = f"{client_host}:{request.url.path}"
+    allowed, _, retry_after = consume_rate_limit(
+        scope="api_expensive",
+        client_key=client_key,
+        limit=limit,
+        window_seconds=window,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded ({limit} requests/{window}s). Retry in {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 async def require_webhook_auth(
@@ -412,7 +433,7 @@ def unsubscribe_page(email: str = "", sig: str = ""):
 
 # ── Real Lead Verification & Research Endpoints ───────────────
 
-@app.post("/api/lead/verify", dependencies=[Depends(require_api_auth)])
+@app.post("/api/lead/verify", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def verify_lead_endpoint(req: VerifyLeadRequest):
     """Verify a lead live on the internet (syntax, 200+ disposable blocklist, Abstract API, phone, DNS/MX, website, Wikipedia, news)."""
     try:
@@ -428,7 +449,7 @@ def verify_lead_endpoint(req: VerifyLeadRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/lead/verify-and-process", dependencies=[Depends(require_api_auth)])
+@app.post("/api/lead/verify-and-process", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def verify_and_process_lead(req: PipelineRequest, strict: bool = False):
     """Verify a lead live online, reject fakes cleanly, then run AI BANT, DB persistence, and optional real outreach/admin emails."""
     try:
@@ -583,7 +604,7 @@ def verify_and_process_lead(req: PipelineRequest, strict: bool = False):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/digest/send-admin", dependencies=[Depends(require_api_auth)])
+@app.post("/api/digest/send-admin", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def send_daily_digest_to_admin():
     """Send daily CRM pipeline summary digest to ADMIN_EMAIL (invoked by n8n WF-03 Schedule Trigger)."""
     import html as html_lib
@@ -620,7 +641,7 @@ def send_daily_digest_to_admin():
 
 # ── Research Endpoints ────────────────────────────────────────
 
-@app.post("/api/research", dependencies=[Depends(require_api_auth)])
+@app.post("/api/research", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def research_prospect(req: ResearchRequest):
     """Research a prospect using real web data + AI."""
     try:
@@ -638,7 +659,7 @@ def research_prospect(req: ResearchRequest):
 
 # ── Qualification Endpoints ───────────────────────────────────
 
-@app.post("/api/qualify", dependencies=[Depends(require_api_auth)])
+@app.post("/api/qualify", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def qualify_lead(req: QualifyRequest):
     """Qualify a lead using BANT + ICP framework. Auto-saves to CRM."""
     try:
@@ -669,7 +690,7 @@ def qualify_lead(req: QualifyRequest):
 
 # ── Email Endpoints ───────────────────────────────────────────
 
-@app.post("/api/email", dependencies=[Depends(require_api_auth)])
+@app.post("/api/email", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def generate_email(req: EmailRequest):
     """Generate and optionally send a personalized email."""
     try:
@@ -711,7 +732,7 @@ class LoopOutreachRequest(BaseModel):
     qualification: Optional[Dict[str, Any]] = None
     max_iterations: Optional[int] = 3
 
-@app.post("/api/loop/outreach", dependencies=[Depends(require_api_auth)])
+@app.post("/api/loop/outreach", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def loop_outreach_optimization(req: LoopOutreachRequest):
     """Execute recursive feedback loop (Plan -> Act -> Evaluate -> Refine) for 10x copy."""
     try:
@@ -725,7 +746,7 @@ def loop_outreach_optimization(req: LoopOutreachRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/loop/qualify", dependencies=[Depends(require_api_auth)])
+@app.post("/api/loop/qualify", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def loop_qualification_consensus(req: LoopOutreachRequest):
     """Execute 3-pass self-correcting BANT consensus loop."""
     try:
@@ -749,7 +770,7 @@ def loop_revops_benchmark():
 
 # ── Meeting Endpoints ─────────────────────────────────────────
 
-@app.post("/api/meeting/schedule", dependencies=[Depends(require_api_auth)])
+@app.post("/api/meeting/schedule", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def schedule_meeting(req: MeetingRequest):
     """Schedule a meeting + generate agenda + ICS file."""
     try:
@@ -782,7 +803,7 @@ def schedule_meeting(req: MeetingRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/meeting/brief", dependencies=[Depends(require_api_auth)])
+@app.post("/api/meeting/brief", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def get_pre_meeting_brief(req: MeetingRequest):
     """Get pre-meeting research brief for the sales rep."""
     try:
@@ -796,7 +817,7 @@ def get_pre_meeting_brief(req: MeetingRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/meeting/followup", dependencies=[Depends(require_api_auth)])
+@app.post("/api/meeting/followup", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def generate_meeting_followup(req: MeetingRequest, meeting_notes: str = ""):
     """Generate post-meeting follow-up email."""
     try:
@@ -812,7 +833,7 @@ def generate_meeting_followup(req: MeetingRequest, meeting_notes: str = ""):
 
 # ── Chat/Objection Endpoints ──────────────────────────────────
 
-@app.post("/api/chat", dependencies=[Depends(require_api_auth)])
+@app.post("/api/chat", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def chat_with_agent(req: ChatRequest):
     """Conversational objection handling + sales coaching."""
     try:
@@ -830,7 +851,7 @@ def chat_with_agent(req: ChatRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/objection/handle", dependencies=[Depends(require_api_auth)])
+@app.post("/api/objection/handle", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def handle_objection(req: ObjectionRequest):
     """Get full objection handling playbook."""
     try:
@@ -846,7 +867,7 @@ def handle_objection(req: ObjectionRequest):
 
 # ── Full Pipeline Endpoint ────────────────────────────────────
 
-@app.post("/api/pipeline/full", dependencies=[Depends(require_api_auth)])
+@app.post("/api/pipeline/full", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def run_full_pipeline(req: PipelineRequest):
     """
     Run the complete multi-agent SDR pipeline:
@@ -1018,7 +1039,7 @@ def pipeline_stats():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/pipeline/report", dependencies=[Depends(require_api_auth)])
+@app.get("/api/pipeline/report", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def pipeline_report():
     """Get full AI-generated pipeline report."""
     try:
@@ -1026,7 +1047,7 @@ def pipeline_report():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/deal-health", dependencies=[Depends(require_api_auth)])
+@app.get("/api/deal-health", dependencies=[Depends(require_api_auth), Depends(rate_limit_expensive)])
 def get_pipeline_deal_health():
     """Autonomous RevOps pipeline audit and deal-slippage assessment."""
     try:
@@ -1139,7 +1160,7 @@ def seed_hitl_queue():
 
 # ── N8N Webhook ───────────────────────────────────────────────
 
-@app.post("/webhook/n8n", dependencies=[Depends(require_webhook_auth)])
+@app.post("/webhook/n8n", dependencies=[Depends(require_webhook_auth), Depends(rate_limit_expensive)])
 async def n8n_webhook(payload: N8NWebhookPayload, background_tasks: BackgroundTasks):
     """
     Universal N8N webhook receiver.

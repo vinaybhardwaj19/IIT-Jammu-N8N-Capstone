@@ -1278,6 +1278,120 @@ def test_phase3_n8n_workflows_hardened():
             assert "X-Webhook-Secret" in f.read(), f"Missing X-Webhook-Secret in {cwf}"
 
 
+def test_phase4_pg_pool_and_semicolon_safe_sql(monkeypatch):
+    """Verify ThreadedConnectionPool reuse, idempotent close, and semicolon-safe SQL splitting/translation."""
+    import psycopg2.pool as pg_pool
+    from tools import crm_database as crm_module
+
+    # 1. Semicolon-safe script splitting (string literals, escaped quotes, line/block comments)
+    script = """
+    INSERT INTO leads (lead_id, notes) VALUES ('L1', 'hello; world; ''quoted;''');
+    -- comment with ; inside
+    /* block ; comment */
+    INSERT INTO leads (lead_id, notes) VALUES ('L2', 'ok;done');
+    """
+    stmts = crm_module._split_sql_statements(script)
+    assert len(stmts) == 2
+    assert "'hello; world; ''quoted;'''" in stmts[0]
+    assert "'ok;done'" in stmts[1]
+
+    # 2. Question mark inside quotes stays intact
+    pg_sql, _ = crm_module._translate_sqlite_to_postgres("SELECT * FROM leads WHERE notes = 'why?' AND lead_id = ?")
+    assert "'why?'" in pg_sql
+    assert pg_sql.endswith("lead_id = %s")
+
+    # 3. ThreadedConnectionPool wiring
+    class FakeRawConn:
+        closed = 0
+        status = 0
+        def cursor(self):
+            return object()
+        def commit(self):
+            pass
+        def rollback(self):
+            pass
+
+    pool_calls = {"init": 0, "getconn": 0, "putconn": 0}
+    class FakePool:
+        closed = False
+        def __init__(self, **kw):
+            pool_calls["init"] += 1
+        def getconn(self):
+            pool_calls["getconn"] += 1
+            return FakeRawConn()
+        def putconn(self, conn, close=False):
+            pool_calls["putconn"] += 1
+
+    crm_module._PG_POOLS.clear()
+    monkeypatch.setattr(pg_pool, "ThreadedConnectionPool", FakePool)
+    c1 = crm_module._PgConnectionAdapter("postgresql://user:pass@db.example:5432/app")
+    c2 = crm_module._PgConnectionAdapter("postgresql://user:pass@db.example:5432/app")
+    c1.close()
+    c1.close()  # idempotent
+    c2.close()
+    assert pool_calls["init"] == 1
+    assert pool_calls["getconn"] == 2
+    assert pool_calls["putconn"] == 2
+    crm_module._PG_POOLS.clear()
+
+
+def test_phase4_persistent_rate_limiting_and_api_429(monkeypatch):
+    """Verify DB-backed rate limiter persists across calls and enforces HTTP 429 on expensive /api/* routes."""
+    from fastapi.testclient import TestClient
+    import api_server
+    import workflow_node_engine as wne
+    from tools import crm_database as crm_module
+
+    original_db_path = crm_module.DB_PATH
+    test_db_path = os.path.join(tempfile.gettempdir(), f"salesai-ratelimit-{os.getpid()}.sqlite3")
+    crm_module.DB_PATH = test_db_path
+    try:
+        crm_module.init_database(force=True)
+        monkeypatch.setattr(wne, "MAX_DEMO_RUNS_PER_HOUR", 2)
+        ok1, _ = wne.check_rate_limit(client_id="demo-client-1")
+        ok2, _ = wne.check_rate_limit(client_id="demo-client-1")
+        ok3, msg3 = wne.check_rate_limit(client_id="demo-client-1")
+        assert ok1 is True and ok2 is True and ok3 is False
+        assert "rate limit reached" in msg3.lower()
+
+        # BYOK bypasses shared demo quota cleanly
+        byok_ok, _ = wne.check_rate_limit(client_id="demo-client-1", custom_api_key="AIzaSy-test-key-123456")
+        assert byok_ok is True
+
+        # FastAPI expensive route rate limit -> HTTP 429 on 3rd request
+        monkeypatch.setenv("API_AUTH_TOKEN", "rl-secret")
+        monkeypatch.setenv("API_RATE_LIMIT_PER_MIN", "2")
+        monkeypatch.setenv("API_RATE_LIMIT_WINDOW_SEC", "60")
+        monkeypatch.delenv("ADMIN_EMAIL", raising=False)
+        client = TestClient(api_server.app)
+        hdrs = {"Authorization": "Bearer rl-secret"}
+        assert client.post("/api/digest/send-admin", headers=hdrs).status_code == 200
+        assert client.post("/api/digest/send-admin", headers=hdrs).status_code == 200
+        r3 = client.post("/api/digest/send-admin", headers=hdrs)
+        assert r3.status_code == 429
+        assert "Retry-After" in r3.headers
+    finally:
+        crm_module.DB_PATH = original_db_path
+        if os.path.exists(test_db_path):
+            os.remove(test_db_path)
+
+
+def test_phase4_container_hardening():
+    """Verify Dockerfile uses non-root USER and docker-compose.yml pins n8n version + secure cookie + TLS editor notes."""
+    with open(os.path.join(PROJECT_ROOT, "Dockerfile"), "r", encoding="utf-8") as f:
+        df = f.read()
+    assert "useradd" in df
+    assert "USER appuser" in df
+
+    with open(os.path.join(PROJECT_ROOT, "docker-compose.yml"), "r", encoding="utf-8") as f:
+        dc = f.read()
+    assert "n8nio/n8n:latest" not in dc
+    assert "n8nio/n8n:1." in dc
+    assert "N8N_SECURE_COOKIE=${N8N_SECURE_COOKIE:-true}" in dc
+    assert "127.0.0.1:5678:5678" in dc
+    assert "/webhook/*" in dc
+
+
 
 
 

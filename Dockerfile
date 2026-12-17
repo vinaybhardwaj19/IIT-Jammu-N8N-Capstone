@@ -32,8 +32,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy source repository
 COPY . .
 
-# Initialize clean SQLite WAL schema
-RUN python -c "import sys; sys.path.insert(0, 'Tab2_SalesAI_Agents/src'); from tools.crm_database import init_database; init_database()"
+# Initialize clean SQLite WAL schema and drop privileges to non-root user
+RUN python -c "import sys; sys.path.insert(0, 'Tab2_SalesAI_Agents/src'); from tools.crm_database import init_database; init_database()" && \
+    groupadd --system appuser && \
+    useradd --system --gid appuser --create-home --home-dir /home/appuser appuser && \
+    chown -R appuser:appuser /app
+
+USER appuser
 
 # Expose production Gradio & FastAPI unified port
 EXPOSE 7860

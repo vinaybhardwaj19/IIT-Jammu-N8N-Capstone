@@ -9,8 +9,10 @@ import sqlite3
 import json
 import os
 import re
+import time
+import threading
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from contextlib import contextmanager
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'salesai.db')
@@ -27,7 +29,98 @@ _SERIAL_ID_TABLES = (
     "meetings",
     "objections",
     "hitl_approvals",
+    "rate_limit_events",
 )
+
+_PG_POOL_LOCK = threading.Lock()
+_PG_POOLS: Dict[str, Any] = {}
+
+
+def _get_pg_pool(dsn: str):
+    """Return a shared psycopg2.pool.ThreadedConnectionPool keyed by DSN."""
+    from psycopg2 import pool as pg_pool  # type: ignore
+    with _PG_POOL_LOCK:
+        existing = _PG_POOLS.get(dsn)
+        if existing is None or getattr(existing, "closed", False):
+            max_conn = max(2, int(os.getenv("PG_POOL_MAX", "10")))
+            existing = pg_pool.ThreadedConnectionPool(
+                minconn=1,
+                maxconn=max_conn,
+                dsn=dsn,
+                connect_timeout=10,
+            )
+            _PG_POOLS[dsn] = existing
+        return existing
+
+
+def _split_sql_statements(script: str) -> List[str]:
+    """Split SQL script on top-level semicolons outside string literals and SQL comments."""
+    statements: List[str] = []
+    buf: List[str] = []
+    in_sq = False
+    in_dq = False
+    in_line_comment = False
+    in_block_comment = False
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        nxt = script[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            buf.append(ch)
+            if ch == "\n":
+                in_line_comment = False
+        elif in_block_comment:
+            buf.append(ch)
+            if ch == "*" and nxt == "/":
+                buf.append(nxt)
+                in_block_comment = False
+                i += 1
+        elif in_sq:
+            buf.append(ch)
+            if ch == "'":
+                if nxt == "'":
+                    buf.append(nxt)
+                    i += 1
+                else:
+                    in_sq = False
+        elif in_dq:
+            buf.append(ch)
+            if ch == '"':
+                if nxt == '"':
+                    buf.append(nxt)
+                    i += 1
+                else:
+                    in_dq = False
+        else:
+            if ch == "-" and nxt == "-":
+                buf.append(ch)
+                buf.append(nxt)
+                in_line_comment = True
+                i += 1
+            elif ch == "/" and nxt == "*":
+                buf.append(ch)
+                buf.append(nxt)
+                in_block_comment = True
+                i += 1
+            elif ch == "'":
+                buf.append(ch)
+                in_sq = True
+            elif ch == '"':
+                buf.append(ch)
+                in_dq = True
+            elif ch == ";":
+                stmt = "".join(buf).strip()
+                if stmt:
+                    statements.append(stmt)
+                buf = []
+            else:
+                buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
 
 
 def _get_postgres_url() -> str:
@@ -94,15 +187,20 @@ def _translate_sqlite_to_postgres(sql: str) -> tuple[str, bool]:
         flags=re.IGNORECASE,
     )
     had_insert_or_ignore = translated != sql.strip()
-    # Replace '?' placeholders outside single-quoted string literals
+    # Replace '?' placeholders outside single-quoted string literals (honoring escaped '')
     parts = []
     in_quote = False
     i = 0
     while i < len(translated):
         ch = translated[i]
+        nxt = translated[i + 1] if i + 1 < len(translated) else ""
         if ch == "'":
-            in_quote = not in_quote
             parts.append(ch)
+            if in_quote and nxt == "'":
+                parts.append(nxt)
+                i += 1
+            else:
+                in_quote = not in_quote
         elif ch == "?" and not in_quote:
             parts.append("%s")
         else:
@@ -144,10 +242,8 @@ class _PgCursorAdapter:
         return self
 
     def executescript(self, script: str):
-        for stmt in script.split(";"):
-            clean = stmt.strip()
-            if clean:
-                self._cur.execute(clean)
+        for stmt in _split_sql_statements(script):
+            self._cur.execute(stmt)
         return self
 
     def fetchone(self):
@@ -163,11 +259,12 @@ class _PgCursorAdapter:
 
 
 class _PgConnectionAdapter:
-    """Thin connection wrapper giving psycopg2 connection sqlite3-compatible execute()/cursor()/commit()/close()."""
+    """Pooled connection wrapper giving psycopg2 ThreadedConnectionPool sqlite3-compatible API."""
 
     def __init__(self, dsn: str):
-        import psycopg2  # type: ignore
-        self._conn = psycopg2.connect(dsn, connect_timeout=10)
+        self._pool = _get_pg_pool(dsn)
+        self._conn = self._pool.getconn()
+        self._closed = False
 
     def cursor(self) -> _PgCursorAdapter:
         return _PgCursorAdapter(self._conn.cursor())
@@ -183,7 +280,22 @@ class _PgConnectionAdapter:
         self._conn.rollback()
 
     def close(self):
-        self._conn.close()
+        if self._closed or self._conn is None:
+            return
+        self._closed = True
+        try:
+            from psycopg2.extensions import TRANSACTION_STATUS_IDLE  # type: ignore
+            if not getattr(self._conn, "closed", 1) and self._conn.status != TRANSACTION_STATUS_IDLE:
+                self._conn.rollback()
+        except Exception:
+            pass
+        try:
+            self._pool.putconn(self._conn, close=bool(getattr(self._conn, "closed", 0)))
+        except Exception:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
 
 
 def get_connection():
@@ -340,10 +452,67 @@ def init_database(force: bool = False):
             decided_at          TEXT,
             FOREIGN KEY(lead_id) REFERENCES leads(lead_id)
         );
+
+        CREATE TABLE IF NOT EXISTS rate_limit_events (
+            id          {pk_auto},
+            scope       TEXT NOT NULL,
+            client_key  TEXT NOT NULL,
+            created_at  REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rate_limit_scope_key_ts
+            ON rate_limit_events(scope, client_key, created_at);
         """)
         conn.commit()
         _db_initialized = True
         _last_initialized_target = curr_target
+    finally:
+        conn.close()
+
+
+def consume_rate_limit(scope: str, client_key: str, limit: int, window_seconds: int) -> Tuple[bool, int, int]:
+    """
+    Persistent SQLite/PostgreSQL sliding-window rate limiter safe across multiple worker processes.
+    Returns (allowed, remaining, retry_after_seconds).
+    """
+    init_database()
+    now = time.time()
+    cutoff = now - max(1, int(window_seconds))
+    safe_scope = (scope or "default").strip()[:64]
+    safe_key = (client_key or "anonymous").strip()[:128]
+    max_hits = max(1, int(limit))
+
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if not is_postgres_active():
+            cur.execute("BEGIN IMMEDIATE")
+        cur.execute(
+            "DELETE FROM rate_limit_events WHERE scope = ? AND client_key = ? AND created_at < ?",
+            (safe_scope, safe_key, cutoff),
+        )
+        rows = cur.execute(
+            "SELECT created_at FROM rate_limit_events WHERE scope = ? AND client_key = ? ORDER BY created_at ASC",
+            (safe_scope, safe_key),
+        ).fetchall()
+        if len(rows) >= max_hits:
+            oldest = float(rows[0][0])
+            retry_after = max(1, int((oldest + window_seconds) - now))
+            conn.commit()
+            return False, 0, retry_after
+        cur.execute(
+            "INSERT INTO rate_limit_events (scope, client_key, created_at) VALUES (?, ?, ?)",
+            (safe_scope, safe_key, now),
+        )
+        conn.commit()
+        remaining = max(0, max_hits - (len(rows) + 1))
+        return True, remaining, 0
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
     finally:
         conn.close()
 

@@ -2,20 +2,25 @@ version: "3.8"
 
 services:
   n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
+    # Pinned explicit n8n release tag (avoid mutable :latest)
+    image: docker.n8n.io/n8nio/n8n:1.85.4
     container_name: n8n_iit_capstone
     restart: unless-stopped
+    # Security Note — Editor/Admin vs Public Webhooks:
+    # Bind port 5678 to loopback only (127.0.0.1:5678) and terminate TLS in a reverse proxy
+    # (Nginx / Caddy / Cloudflare Tunnel) that exposes ONLY /webhook/* publicly while
+    # keeping / and /rest/* (n8n Editor UI & REST admin API) behind VPN / BasicAuth / SSO.
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     environment:
-      - N8N_HOST=0.0.0.0
+      - N8N_HOST=${N8N_HOST:-localhost}
       - N8N_PORT=5678
-      - N8N_PROTOCOL=http
-      - N8N_SECURE_COOKIE=false
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-https}
+      - N8N_SECURE_COOKIE=${N8N_SECURE_COOKIE:-true}
       - GENERIC_TIMEZONE=Asia/Kolkata
       - TZ=Asia/Kolkata
-      # Webhook URL will be set after ngrok starts
-      # - WEBHOOK_URL=https://YOUR-NGROK-URL/
+      # Set WEBHOOK_URL to your public TLS reverse-proxy domain serving /webhook/*
+      # - WEBHOOK_URL=https://webhooks.your-domain.example/
     volumes:
       - n8n_data:/home/node/.n8n
       - ./Tab1_SalesFlow_N8N/workflows:/workflows:ro

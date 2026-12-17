@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "Tab2_SalesAI_Agents", "src"))
 
 from tools.crm_database import (
     upsert_lead, get_lead, get_all_leads, get_pipeline_stats,
-    update_lead_stage, log_activity, estimate_deal_amount
+    update_lead_stage, log_activity, estimate_deal_amount, consume_rate_limit
 )
 from tools.email_sender import send_email, get_smtp_config
 from salesai_agents.base import call_ai, get_last_ai_meta
@@ -58,34 +58,34 @@ WORKFLOW_FILES = {
     "WF-IND-12": os.path.join(INDUSTRY_DIR, "12_interactive_multi_tool_ai_agent.json"),
 }
 
-# In-memory rate limiter protecting public demo instances
-_RATE_LIMIT_CACHE: Dict[str, List[float]] = {}
-MAX_DEMO_RUNS_PER_HOUR = 25
+# Persistent DB-backed rate limiter (safe across multi-worker uvicorn deployments)
+MAX_DEMO_RUNS_PER_HOUR = int(os.getenv("MAX_DEMO_RUNS_PER_HOUR", "25"))
 RATE_WINDOW_SECONDS = 3600
+
 
 def check_rate_limit(client_id: str = "default_session", custom_api_key: Optional[str] = None) -> Tuple[bool, str]:
     """
-    Enforce public rate limiting:
+    Enforce persistent rate limiting backed by SQLite/PostgreSQL:
     - BYOK users with custom Gemini API Key get unlimited throughput.
-    - Public demo users get 3 runs per hour max to protect shared quotas.
+    - Public demo users are capped per sliding hour window across all worker processes.
     """
     if custom_api_key and len(custom_api_key.strip()) >= 10:
         return True, "Authorized (BYOK Unlimited Mode)"
-    
-    now = time.time()
+
     cid = client_id or "default_public_session"
-    timestamps = _RATE_LIMIT_CACHE.get(cid, [])
-    timestamps = [t for t in timestamps if now - t < RATE_WINDOW_SECONDS]
-    _RATE_LIMIT_CACHE[cid] = timestamps
-    
-    if len(timestamps) >= MAX_DEMO_RUNS_PER_HOUR:
-        wait_mins = max(1, int((timestamps[0] + RATE_WINDOW_SECONDS - now) / 60))
-        return False, f"Demo rate limit reached (max {MAX_DEMO_RUNS_PER_HOUR} runs/hour). Add your Gemini API Key in the Settings tab to run unlimited workflows, or retry in {wait_mins} min."
-    
-    timestamps.append(now)
-    _RATE_LIMIT_CACHE[cid] = timestamps
-    rem = MAX_DEMO_RUNS_PER_HOUR - len(timestamps)
-    return True, f"Authorized ({rem} demo run(s) remaining this hour)"
+    allowed, remaining, retry_after = consume_rate_limit(
+        scope="demo_workflow",
+        client_key=cid,
+        limit=MAX_DEMO_RUNS_PER_HOUR,
+        window_seconds=RATE_WINDOW_SECONDS,
+    )
+    if not allowed:
+        wait_mins = max(1, (retry_after + 59) // 60)
+        return False, (
+            f"Demo rate limit reached (max {MAX_DEMO_RUNS_PER_HOUR} runs/hour). "
+            f"Add your Gemini API Key in the Settings tab to run unlimited workflows, or retry in {wait_mins} min."
+        )
+    return True, f"Authorized ({remaining} demo run(s) remaining this hour)"
 
 
 def sanitize_lead_input(lead_input: Dict[str, Any]) -> Dict[str, Any]:
