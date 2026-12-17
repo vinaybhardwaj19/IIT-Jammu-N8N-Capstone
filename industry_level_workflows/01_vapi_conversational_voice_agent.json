@@ -4,7 +4,8 @@
     {
       "parameters": {
         "path": "vapi-call-events",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "w11-webhook",
       "name": "Vapi Webhook Trigger",
@@ -14,7 +15,13 @@
         112,
         304
       ],
-      "webhookId": "24e9678c-027a-4bb4-abb5-9c48bf73646c"
+      "webhookId": "24e9678c-027a-4bb4-abb5-9c48bf73646c",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VAPI_WEBHOOK_HEADER_AUTH",
+          "name": "Vapi Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -97,7 +104,7 @@
     {
       "parameters": {
         "chatId": "={{ $json.message.chat.id }}",
-        "text": "\ud83d\udcde *New Vapi Call Completed!*\n\n\ud83d\udc64 *Caller:* {{ $json.callerName }}\n\ud83d\udcf1 *Number:* {{ $json.phoneNumber }}\n\u23f3 *Duration:* {{ $json.duration }}s\n\ud83d\udcdd *Summary:* {{ $json.summary }}\n\n\ud83d\udd17 [Listen to Recording]({{ $json.recordingUrl }})",
+        "text": "📞 *New Vapi Call Completed!*\n\n👤 *Caller:* {{ $json.callerName }}\n📱 *Number:* {{ $json.phoneNumber }}\n⏳ *Duration:* {{ $json.duration }}s\n📝 *Summary:* {{ $json.summary }}\n\n🔗 [Listen to Recording]({{ $json.recordingUrl }})",
         "additionalFields": {}
       },
       "id": "w11-telegram",
@@ -118,7 +125,7 @@
     },
     {
       "parameters": {
-        "sendTo": "vinaybhardwaj3230@gmail.com",
+        "sendTo": "={{ $env.ADMIN_EMAIL || 'ops@example.com' }}",
         "subject": "Vapi AI Voice Call Completed: {{ $json.callerName }}",
         "message": "<h3>Vapi Call Summary Report</h3><p><b>Caller:</b> {{ $json.callerName }}</p><p><b>Phone:</b> {{ $json.phoneNumber }}</p><p><b>Summary:</b> {{ $json.summary }}</p><p><b>Transcript:</b><br>{{ $json.transcript }}</p>",
         "options": {}

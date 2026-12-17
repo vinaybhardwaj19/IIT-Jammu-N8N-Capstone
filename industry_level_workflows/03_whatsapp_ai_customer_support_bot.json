@@ -4,7 +4,10 @@
     {
       "parameters": {
         "path": "whatsapp-messages",
-        "options": {}
+        "options": {
+          "rawBody": true
+        },
+        "authentication": "headerAuth"
       },
       "id": "w13-webhook",
       "name": "WhatsApp Cloud Webhook",
@@ -14,7 +17,13 @@
         112,
         304
       ],
-      "webhookId": "d0bda196-055b-4852-9687-1b5cc3c3c68c"
+      "webhookId": "d0bda196-055b-4852-9687-1b5cc3c3c68c",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "WHATSAPP_WEBHOOK_HEADER_AUTH",
+          "name": "WhatsApp Webhook Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -33,15 +42,6 @@
       "parameters": {
         "method": "POST",
         "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "key",
-              "value": "={{ $env.GEMINI_API_KEY }}"
-            }
-          ]
-        },
         "sendBody": true,
         "bodyParameters": {
           "parameters": [
@@ -51,7 +51,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "w13-llm",
       "name": "Gemini: Draft Support Reply",
@@ -60,7 +62,13 @@
       "position": [
         512,
         304
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GEMINI_HEADER_AUTH",
+          "name": "Gemini API Key Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -100,7 +108,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "w13-send",
       "name": "Send WhatsApp Message",
@@ -109,7 +119,13 @@
       "position": [
         912,
         304
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "WHATSAPP_CLOUD_AUTH",
+          "name": "WhatsApp Cloud API Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -135,6 +151,39 @@
       "position": [
         112,
         160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.WHATSAPP_APP_SECRET || '';\nconst sig = String($input.item.json.headers?.['x-hub-signature-256'] || $input.item.json.headers?.['X-Hub-Signature-256'] || '').trim();\nconst rawBody = typeof $input.item.json.rawBody === 'string' ? $input.item.json.rawBody : JSON.stringify($input.item.json.body || {});\nif (!secret || !sig.startsWith('sha256=')) {\n  return [{ json: { ...$input.item.json, _sig_valid: false } }];\n}\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');\nconst a = Buffer.from(sig);\nconst b = Buffer.from(expected);\nconst valid = a.length === b.length && crypto.timingSafeEqual(a, b);\nreturn [{ json: { ...$input.item.json, _sig_valid: valid } }];"
+      },
+      "id": "wa-verify-hmac",
+      "name": "Verify WhatsApp X-Hub-Signature-256",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json._sig_valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "wa-if-hmac-valid",
+      "name": "IF: X-Hub-Signature-256 Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        540,
+        300
       ]
     }
   ],
@@ -208,14 +257,7 @@
       "main": [
         [
           {
-            "node": "Extract Message Data",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond with 200 OK",
+            "node": "Verify WhatsApp X-Hub-Signature-256",
             "type": "main",
             "index": 0
           }
@@ -253,6 +295,29 @@
             "index": 0
           }
         ]
+      ]
+    },
+    "Verify WhatsApp X-Hub-Signature-256": {
+      "main": [
+        [
+          {
+            "node": "IF: X-Hub-Signature-256 Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: X-Hub-Signature-256 Valid?": {
+      "main": [
+        [
+          {
+            "node": "Extract Message Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     }
   },

@@ -7,13 +7,23 @@
         "httpMethod": "POST",
         "path": "capture-lead",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "cloud-wf01-webhook",
       "name": "Webhook: Capture Lead",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1,
-      "position": [240, 300]
+      "position": [
+        240,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SALESFLOW_WEBHOOK_HEADER_AUTH",
+          "name": "SalesFlow Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -23,7 +33,10 @@
       "name": "Code: Normalize & Validate Payload",
       "type": "n8n-nodes-base.code",
       "typeVersion": 1,
-      "position": [460, 300]
+      "position": [
+        460,
+        300
+      ]
     },
     {
       "parameters": {
@@ -40,7 +53,10 @@
       "name": "IF: Payload Valid?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [680, 300]
+      "position": [
+        680,
+        300
+      ]
     },
     {
       "parameters": {
@@ -51,13 +67,29 @@
         "jsonBody": "={{ JSON.stringify($json) }}",
         "options": {
           "timeout": 25000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + ($env.API_AUTH_TOKEN || '') }}"
+            },
+            {
+              "name": "X-Webhook-Secret",
+              "value": "={{ $env.WEBHOOK_HMAC_SECRET || '' }}"
+            }
+          ]
         }
       },
       "id": "cloud-wf01-api",
       "name": "HTTP: Verify, AI BANT, DB & Email",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [920, 220]
+      "position": [
+        920,
+        220
+      ]
     },
     {
       "parameters": {
@@ -74,7 +106,10 @@
       "name": "IF: Lead Verified Real?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [1160, 220]
+      "position": [
+        1160,
+        220
+      ]
     },
     {
       "parameters": {
@@ -88,7 +123,10 @@
       "name": "Respond: HTTP 200 Verified & Processed",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [1400, 140]
+      "position": [
+        1400,
+        140
+      ]
     },
     {
       "parameters": {
@@ -102,7 +140,10 @@
       "name": "Respond: HTTP 422 Rejected Fake Lead",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [1400, 320]
+      "position": [
+        1400,
+        320
+      ]
     },
     {
       "parameters": {
@@ -116,31 +157,84 @@
       "name": "Respond: HTTP 400 Invalid Input",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [920, 440]
+      "position": [
+        920,
+        440
+      ]
     }
   ],
   "connections": {
     "Webhook: Capture Lead": {
-      "main": [[{ "node": "Code: Normalize & Validate Payload", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Code: Normalize & Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Code: Normalize & Validate Payload": {
-      "main": [[{ "node": "IF: Payload Valid?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "IF: Payload Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "IF: Payload Valid?": {
       "main": [
-        [{ "node": "HTTP: Verify, AI BANT, DB & Email", "type": "main", "index": 0 }],
-        [{ "node": "Respond: HTTP 400 Invalid Input", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "HTTP: Verify, AI BANT, DB & Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: HTTP 400 Invalid Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "HTTP: Verify, AI BANT, DB & Email": {
-      "main": [[{ "node": "IF: Lead Verified Real?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "IF: Lead Verified Real?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "IF: Lead Verified Real?": {
       "main": [
-        [{ "node": "Respond: HTTP 200 Verified & Processed", "type": "main", "index": 0 }],
-        [{ "node": "Respond: HTTP 422 Rejected Fake Lead", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Respond: HTTP 200 Verified & Processed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: HTTP 422 Rejected Fake Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

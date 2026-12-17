@@ -17,7 +17,10 @@
       "name": "Schedule: 09:00 IST Daily",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [240, 300]
+      "position": [
+        240,
+        300
+      ]
     },
     {
       "parameters": {
@@ -25,18 +28,42 @@
         "url": "={{ ($env.SALESFLOW_API_URL || 'https://salesflow-api.railway.app') + '/api/digest/send-admin' }}",
         "options": {
           "timeout": 20000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + ($env.API_AUTH_TOKEN || '') }}"
+            },
+            {
+              "name": "X-Webhook-Secret",
+              "value": "={{ $env.WEBHOOK_HMAC_SECRET || '' }}"
+            }
+          ]
         }
       },
       "id": "cloud-wf03-send",
       "name": "HTTP: Send Daily Pipeline Digest",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [520, 300]
+      "position": [
+        520,
+        300
+      ]
     }
   ],
   "connections": {
     "Schedule: 09:00 IST Daily": {
-      "main": [[{ "node": "HTTP: Send Daily Pipeline Digest", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "HTTP: Send Daily Pipeline Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {

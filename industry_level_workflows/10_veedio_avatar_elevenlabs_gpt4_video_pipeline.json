@@ -6,22 +6,10 @@
         "assignments": {
           "assignments": [
             {
-              "id": "id-1",
-              "name": "elevenLabsApiKey",
-              "type": "string",
-              "value": "sk_fe25662554af8883d0abebee79d6063a7916d8d6b3fa51ff"
-            },
-            {
               "id": "id-2",
               "name": "elevenLabsVoiceId",
               "type": "string",
               "value": "21m00Tcm4TlvDq8ikWAM"
-            },
-            {
-              "id": "id-3",
-              "name": "falApiKey",
-              "type": "string",
-              "value": "4ebf6cf8-4d09-432d-adb6-33f47108ec68:c2fd866ec5dfb5ba025eaf0adfb25bef"
             },
             {
               "id": "id-5",
@@ -85,7 +73,7 @@
         "messages": {
           "message": [
             {
-              "content": "={{ \n  \"Find the top 3 current viral trends related to: \" + $('Extract Photo and Theme').item.json.message.caption + \n  \". Focus on trending topics, hashtags, and content styles that are performing well on TikTok right now. \" + \n  \"Be specific and actionable. Limit your response strictly to 3 results only \u2014 no more.\" \n}}"
+              "content": "={{ \n  \"Find the top 3 current viral trends related to: \" + $('Extract Photo and Theme').item.json.message.caption + \n  \". Focus on trending topics, hashtags, and content styles that are performing well on TikTok right now. \" + \n  \"Be specific and actionable. Limit your response strictly to 3 results only — no more.\" \n}}"
             }
           ]
         },
@@ -111,23 +99,6 @@
       "parameters": {
         "method": "POST",
         "url": "={{ 'https://api.elevenlabs.io/v1/text-to-speech/' + $('Workflow Configuration').first().json.elevenLabsVoiceId }}",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "xi-api-key",
-              "value": "={{ $('Workflow Configuration').first().json.elevenLabsApiKey }}"
-            },
-            {
-              "name": "Content-Type",
-              "value": "application/json"
-            },
-            {
-              "name": "Accept",
-              "value": "audio/mpeg"
-            }
-          ]
-        },
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ \n  {\n    \"text\": $json.message.content,\n    \"model_id\": \"eleven_multilingual_v2\",\n    \"voice_settings\": {\n      \"stability\": 0.5,\n      \"similarity_boost\": 0.75\n    }\n  } \n}}",
@@ -138,7 +109,9 @@
               "outputPropertyName": "audio"
             }
           }
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "a2b3c398-d8d8-429a-9a74-dfc4234798dc",
       "name": "ElevenLabs Voice Synthesis",
@@ -147,29 +120,24 @@
         -1792,
         128
       ],
-      "typeVersion": 4.2
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ELEVENLABS_HEADER_AUTH",
+          "name": "ElevenLabs API Key Auth"
+        }
+      }
     },
     {
       "parameters": {
         "method": "POST",
         "url": "https://queue.fal.run/veed/fabric-1.0",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "Authorization",
-              "value": "={{ $('Workflow Configuration').first().json.falApiKey }}"
-            },
-            {
-              "name": "Content-Type",
-              "value": "application/json"
-            }
-          ]
-        },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { \"image_url\": $('Build Public Image URL').first().json.data.url.replace(/^http:\\/\\/tmpfiles\\.org\\/(\\d+)\\/(.*)$/i, 'https://tmpfiles.org/dl/$1/$2'), \"audio_url\": $json.data.url.replace(/^http:\\/\\/tmpfiles\\.org\\/(\\d+)\\/(.*)$/i, 'https://tmpfiles.org/dl/$1/$2'), \"resolution\": \"480p\" } }}",
-        "options": {}
+        "jsonBody": "={{ { \"image_url\": $('Build Public Image URL').first().json.signed_url || $('Build Public Image URL').first().json.data?.url || \"\", \"audio_url\": $('Upload Audio to Public URL').first().json.signed_url || $('Upload Audio to Public URL').first().json.data?.url || \"\", \"resolution\": $('Workflow Configuration').first().json.videoResolution || \"480p\" } }}",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "02e11c5b-d6b9-4c4e-aee5-f68c9fd216d4",
       "name": "FAL.ai Video Generation",
@@ -178,7 +146,13 @@
         -2816,
         384
       ],
-      "typeVersion": 4.2
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "FAL_HEADER_AUTH",
+          "name": "FAL.ai Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -289,7 +263,7 @@
     },
     {
       "parameters": {
-        "content": "# \ud83d\ude80 VIRAL TIKTOK CREATOR - SETUP GUIDE\n\n### \ud83c\udfa5 Watch This Tutorial\n\n@[youtube](YykmUeGVb9U)\n\n\nThis workflow transforms a photo + theme into viral TikTok content automatically.\n\n\ud83d\udccb WHAT YOU NEED:\n\u2713 Telegram Bot Token\n\u2713 ElevenLabs API Key + Voice ID\n\u2713 veed.io API Key with FAL.ai \n\u2713 Blotato API Key\n\u2713 Google Sheets Document\n\u2713 OpenAI API Key\n\u2713 Perplexity API Key\n\n## \u26a1 Setup\n1. Import this workflow into your n8n instance.  \n2. Connect your Google Sheets, Gmail, and Google Calendar credentials. Tutorial: [Configure Your Google Sheets, Gmail, Calendar Credentials](https://youtu.be/fDzVmdw7bNU)  \n3. Connect Your Data in Google Sheets. Data must follow this format: [Sample Sheets Data](https://docs.google.com/spreadsheets/d/1G1hS5pEJb4PdPYuChl_ZLNCQNH8CaG6iSa-Ip9W1cTI/edit?usp=sharing/copy)  \n\n---\n## \ud83d\udcec Need Help or Want to Customize This?\n**Contact me for consulting and support:** [LinkedIn](https://www.linkedin.com/in/dr-firas/) / [YouTube](https://www.youtube.com/@DRFIRASS)  ",
+        "content": "# 🚀 VIRAL TIKTOK CREATOR - SETUP GUIDE\n\n### 🎥 Watch This Tutorial\n\n@[youtube](YykmUeGVb9U)\n\n\nThis workflow transforms a photo + theme into viral TikTok content automatically.\n\n📋 WHAT YOU NEED:\n✓ Telegram Bot Token\n✓ ElevenLabs API Key + Voice ID\n✓ veed.io API Key with FAL.ai \n✓ Blotato API Key\n✓ Google Sheets Document\n✓ OpenAI API Key\n✓ Perplexity API Key\n\n## ⚡ Setup\n1. Import this workflow into your n8n instance.  \n2. Connect your Google Sheets, Gmail, and Google Calendar credentials. Tutorial: [Configure Your Google Sheets, Gmail, Calendar Credentials](https://youtu.be/fDzVmdw7bNU)  \n3. Connect Your Data in Google Sheets. Data must follow this format: [Sample Sheets Data](https://docs.google.com/spreadsheets/d/1G1hS5pEJb4PdPYuChl_ZLNCQNH8CaG6iSa-Ip9W1cTI/edit?usp=sharing/copy)  \n\n---\n## 📬 Need Help or Want to Customize This?\n**Contact me for consulting and support:** [LinkedIn](https://www.linkedin.com/in/dr-firas/) / [YouTube](https://www.youtube.com/@DRFIRASS)  ",
         "height": 1038,
         "width": 400,
         "color": 4
@@ -305,7 +279,7 @@
     },
     {
       "parameters": {
-        "content": "# \ud83d\udcf1 STEP 1: TELEGRAM BOT SETUP\n\n1. Create a Telegram Bot:\n   \u2022 Message @BotFather on Telegram\n   \u2022 Send /newbot command\n   \u2022 Follow prompts to name your bot\n   \u2022 Copy the API token provided\n\n2. Configure Telegram Trigger Node:\n   \u2022 Click the \"Telegram Trigger\" node\n   \u2022 Add Telegram credentials with your token\n   \u2022 Select \"Updates\" to trigger on: Message, Photo\n   \u2022 Save the node\n\n3. Test:\n   \u2022 Activate the workflow\n   \u2022 Send a photo with caption to your bot\n   \u2022 Caption = theme (e.g., \"fitness motivation\")\n\n\u2705 Ready when: Bot responds to messages",
+        "content": "# 📱 STEP 1: TELEGRAM BOT SETUP\n\n1. Create a Telegram Bot:\n   • Message @BotFather on Telegram\n   • Send /newbot command\n   • Follow prompts to name your bot\n   • Copy the API token provided\n\n2. Configure Telegram Trigger Node:\n   • Click the \"Telegram Trigger\" node\n   • Add Telegram credentials with your token\n   • Select \"Updates\" to trigger on: Message, Photo\n   • Save the node\n\n3. Test:\n   • Activate the workflow\n   • Send a photo with caption to your bot\n   • Caption = theme (e.g., \"fitness motivation\")\n\n✅ Ready when: Bot responds to messages",
         "height": 524,
         "width": 1836,
         "color": 4
@@ -321,7 +295,7 @@
     },
     {
       "parameters": {
-        "content": "# \ud83d\udd11 STEP 2: API KEYS CONFIGURATION\n\nConfigure the \"Workflow Configuration\" node with:\n\n1. ElevenLabs (Voice Synthesis):\n   \u2022 Sign up at elevenlabs.io\n   \u2022 Get API key from profile settings : https://fal.ai/models/fal-ai/elevenlabs/tts/eleven-v3/api\n   \u2022 Create/clone a voice, copy Voice ID\n   \u2022 Replace: elevenLabsApiKey, elevenLabsVoiceId\n\n2. FAL.ai (Video Generation):\n   \u2022 Sign up at fal.ai\n   \u2022 Get API key from dashboard : https://fal.ai/models/veed/fabric-1.0/playground\n   \u2022 Replace: falApiKey\n\n\u2705 All keys added to Workflow Configuration node",
+        "content": "# 🔑 STEP 2: API KEYS CONFIGURATION\n\nConfigure the \"Workflow Configuration\" node with:\n\n1. ElevenLabs (Voice Synthesis):\n   • Sign up at elevenlabs.io\n   • Get API key from profile settings : https://fal.ai/models/fal-ai/elevenlabs/tts/eleven-v3/api\n   • Create/clone a voice, copy Voice ID\n   • Replace: elevenLabsApiKey, elevenLabsVoiceId\n\n2. FAL.ai (Video Generation):\n   • Sign up at fal.ai\n   • Get API key from dashboard : https://fal.ai/models/veed/fabric-1.0/playground\n   • Replace: falApiKey\n\n✅ All keys added to Workflow Configuration node",
         "height": 484,
         "width": 380,
         "color": 4
@@ -337,7 +311,7 @@
     },
     {
       "parameters": {
-        "content": "# \ud83e\udd16 STEP 3: AI PROCESSING SETUP\n\n1. Perplexity API (Trend Research):\n   \u2022 Sign up at perplexity.ai\n   \u2022 Get API key from settings\n   \u2022 Add credentials to \"Search Trends\" node\n   \u2022 Model: llama-3.1-sonar-large-128k-online\n\n2. OpenAI API (Script & Caption):\n   \u2022 Sign up at platform.openai.com\n   \u2022 Create API key\n   \u2022 Add credentials to both GPT-4 nodes:\n     - \"Generate Script with GPT-4\"\n     - \"Generate Caption with GPT-4\"\n   \u2022 Model: gpt-4o\n\n3. Use VEED : https://fal.ai/models/veed/fabric-1.0/api\n   \u2022 Sign up at https://fal.ai/\n   \u2022 Create fal API key",
+        "content": "# 🤖 STEP 3: AI PROCESSING SETUP\n\n1. Perplexity API (Trend Research):\n   • Sign up at perplexity.ai\n   • Get API key from settings\n   • Add credentials to \"Search Trends\" node\n   • Model: llama-3.1-sonar-large-128k-online\n\n2. OpenAI API (Script & Caption):\n   • Sign up at platform.openai.com\n   • Create API key\n   • Add credentials to both GPT-4 nodes:\n     - \"Generate Script with GPT-4\"\n     - \"Generate Caption with GPT-4\"\n   • Model: gpt-4o\n\n3. Use VEED : https://fal.ai/models/veed/fabric-1.0/api\n   • Sign up at https://fal.ai/\n   • Create fal API key",
         "height": 484,
         "width": 2052,
         "color": 5
@@ -353,7 +327,7 @@
     },
     {
       "parameters": {
-        "content": "# \ud83c\udfac STEP 4: VOICE & VIDEO GENERATION\n\nThese nodes are pre-configured and work automatically:\n\n1. ElevenLabs Voice Synthesis: https://fal.ai/models/fal-ai/elevenlabs/tts/eleven-v3/api\n   \u2022 Converts script to natural speech\n   \u2022 Uses your cloned voice\n   \u2022 Outputs MP3 audio file\n\n2. FAL.ai Video Generation:\n   \u2022 Takes your photo + audio\n   \u2022 Creates talking video (lip-sync)\n   \u2022 Uses VEED Fabric 1.0 model\n   \u2022 Syncs mouth movements to audio\n\n3. Download Generated Video:\n   \u2022 Retrieves final video file\n   \u2022 Prepares for publishing\n\n\ud83d\udca1 NO CONFIGURATION NEEDED\n   Just ensure API keys are set in Step 2\n\n\u2705 Automatic processing - no action required",
+        "content": "# 🎬 STEP 4: VOICE & VIDEO GENERATION\n\nThese nodes are pre-configured and work automatically:\n\n1. ElevenLabs Voice Synthesis: https://fal.ai/models/fal-ai/elevenlabs/tts/eleven-v3/api\n   • Converts script to natural speech\n   • Uses your cloned voice\n   • Outputs MP3 audio file\n\n2. FAL.ai Video Generation:\n   • Takes your photo + audio\n   • Creates talking video (lip-sync)\n   • Uses VEED Fabric 1.0 model\n   • Syncs mouth movements to audio\n\n3. Download Generated Video:\n   • Retrieves final video file\n   • Prepares for publishing\n\n💡 NO CONFIGURATION NEEDED\n   Just ensure API keys are set in Step 2\n\n✅ Automatic processing - no action required",
         "height": 1136,
         "width": 380,
         "color": 5
@@ -369,7 +343,7 @@
     },
     {
       "parameters": {
-        "content": "\n\n\n\n\n# \ud83d\udce4 STEP 5: PUBLISHING & TRACKING\n\n### Install the Blotato [Blotato](https://blotato.com/?ref=firas) Node in n8n (Community Nodes)\n1. In n8n, open **Settings \u2192 Community Nodes**.  \n2. Click **Install**, then add: `@blotato/n8n-nodes-blotato`.  \n3. Log in to **Blotato**.  \n4. Go to **Settings \u2192 API Keys**.  \n5. In n8n \u2192 **Credentials \u2192 New**.  \n6. Choose **Blotato API** \n(provided by the community node you installed).  \n\n2. TikTok Publishing (Blotato):\n   \u2022 Pre-configured to auto-publish\n   \u2022 Uses caption from GPT-4\n   \u2022 Privacy: Public\n   \u2022 Requires Blotato API key from Step 2",
+        "content": "\n\n\n\n\n# 📤 STEP 5: PUBLISHING & TRACKING\n\n### Install the Blotato [Blotato](https://blotato.com/?ref=firas) Node in n8n (Community Nodes)\n1. In n8n, open **Settings → Community Nodes**.  \n2. Click **Install**, then add: `@blotato/n8n-nodes-blotato`.  \n3. Log in to **Blotato**.  \n4. Go to **Settings → API Keys**.  \n5. In n8n → **Credentials → New**.  \n6. Choose **Blotato API** \n(provided by the community node you installed).  \n\n2. TikTok Publishing (Blotato):\n   • Pre-configured to auto-publish\n   • Uses caption from GPT-4\n   • Privacy: Public\n   • Requires Blotato API key from Step 2",
         "height": 660,
         "width": 2124,
         "color": 5
@@ -385,7 +359,7 @@
     },
     {
       "parameters": {
-        "content": "# \u26a1 HOW IT WORKS - WORKFLOW FLOW\n\n1\ufe0f\u20e3 You send: Photo + Theme via Telegram\n   \u2193\n2\ufe0f\u20e3 Perplexity finds: Current viral trends\n   \u2193\n3\ufe0f\u20e3 GPT-4 creates: 10-second viral script\n   \u2193\n4\ufe0f\u20e3 ElevenLabs generates: Voice audio (MP3)\n   \u2193\n5\ufe0f\u20e3 FAL.ai creates: Talking video from photo\n   \u2193\n6\ufe0f\u20e3 GPT-4 writes: Optimized caption + hashtags\n   \u2193\n7\ufe0f\u20e3 Saves to: Google Sheets (tracking)\n   \u2193\n8\ufe0f\u20e3 Publishes to: TikTok automatically\n\n\u23f1\ufe0f TOTAL TIME: ~2-3 minutes\n\ud83c\udfaf RESULT: Viral TikTok video published!\n\n\ud83d\udca1 USAGE:\n   Send photo with caption \"fitness tips\"\n   \u2192 Get viral fitness video on TikTok",
+        "content": "# ⚡ HOW IT WORKS - WORKFLOW FLOW\n\n1️⃣ You send: Photo + Theme via Telegram\n   ↓\n2️⃣ Perplexity finds: Current viral trends\n   ↓\n3️⃣ GPT-4 creates: 10-second viral script\n   ↓\n4️⃣ ElevenLabs generates: Voice audio (MP3)\n   ↓\n5️⃣ FAL.ai creates: Talking video from photo\n   ↓\n6️⃣ GPT-4 writes: Optimized caption + hashtags\n   ↓\n7️⃣ Saves to: Google Sheets (tracking)\n   ↓\n8️⃣ Publishes to: TikTok automatically\n\n⏱️ TOTAL TIME: ~2-3 minutes\n🎯 RESULT: Viral TikTok video published!\n\n💡 USAGE:\n   Send photo with caption \"fitness tips\"\n   → Get viral fitness video on TikTok",
         "height": 546,
         "width": 396,
         "color": 4
@@ -424,7 +398,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://tmpfiles.org/api/v1/upload",
+        "url": "={{ $env.PRIVATE_SIGNED_STORAGE_UPLOAD_URL || 'https://storage.internal.example.com/signed-upload' }}",
         "sendBody": true,
         "contentType": "multipart-form-data",
         "bodyParameters": {
@@ -442,7 +416,9 @@
               "responseFormat": "json"
             }
           }
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "0d06342a-4973-4096-acd4-f8deaa4d3360",
       "name": "Upload Audio to Public URL",
@@ -451,11 +427,17 @@
         -1328,
         128
       ],
-      "typeVersion": 4.2
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PRIVATE_STORAGE_AUTH",
+          "name": "Private Storage Signed Upload Auth"
+        }
+      }
     },
     {
       "parameters": {
-        "jsCode": "return items.map(item => {\n  const b = item.binary?.audio;            // <-- ta propri\u00e9t\u00e9 binaire actuelle\n  if (!b) return item;\n\n  // clone sous un nouveau nom de propri\u00e9t\u00e9\n  item.binary.audio_mp3 = {\n    ...b,\n    fileName: (b.fileName || 'audio.mp3').replace(/\\.mpga$/i, '.mp3'),\n    mimeType: 'audio/mpeg'\n  };\n\n  // (optionnel) garder l\u2019original:\n  // delete item.binary.audio;\n\n  return item;\n});\n"
+        "jsCode": "return items.map(item => {\n  const b = item.binary?.audio;            // <-- ta propriété binaire actuelle\n  if (!b) return item;\n\n  // clone sous un nouveau nom de propriété\n  item.binary.audio_mp3 = {\n    ...b,\n    fileName: (b.fileName || 'audio.mp3').replace(/\\.mpga$/i, '.mp3'),\n    mimeType: 'audio/mpeg'\n  };\n\n  // (optionnel) garder l’original:\n  // delete item.binary.audio;\n\n  return item;\n});\n"
       },
       "id": "8babaa0f-2c5e-40bb-804d-508138bff8a4",
       "name": "Convert .mpga to .mp3",
@@ -469,7 +451,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://tmpfiles.org/api/v1/upload",
+        "url": "={{ $env.PRIVATE_SIGNED_STORAGE_UPLOAD_URL || 'https://storage.internal.example.com/signed-upload' }}",
         "sendBody": true,
         "contentType": "multipart-form-data",
         "bodyParameters": {
@@ -487,7 +469,9 @@
               "responseFormat": "json"
             }
           }
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "8bd012a0-1e03-4d69-bca4-350c0065bca2",
       "name": "Build Public Image URL",
@@ -496,7 +480,13 @@
         -1328,
         -304
       ],
-      "typeVersion": 4.2
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PRIVATE_STORAGE_AUTH",
+          "name": "Private Storage Signed Upload Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -516,20 +506,9 @@
     {
       "parameters": {
         "url": "=https://queue.fal.run/veed/fabric-1.0/requests/{{ $json.request_id }}",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "Authorization",
-              "value": "={{ $('Workflow Configuration').first().json.falApiKey }}"
-            },
-            {
-              "name": "Content-Type",
-              "value": "application/json"
-            }
-          ]
-        },
-        "options": {}
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "73fc87ac-459c-4d7f-8874-bbad44c8c1e8",
       "name": "Download VEED Video",
@@ -538,12 +517,18 @@
         -1984,
         384
       ],
-      "typeVersion": 4.2
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "FAL_HEADER_AUTH",
+          "name": "FAL.ai Header Auth"
+        }
+      }
     },
     {
       "parameters": {
         "operation": "sendVideo",
-        "chatId": "8796980133",
+        "chatId": "={{ $env.ALLOWED_TELEGRAM_CHAT_ID || '' }}",
         "binaryData": true,
         "additionalFields": {}
       },
@@ -590,10 +575,8 @@
         "platform": "youtube",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "8047",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/8047",
-          "cachedResultName": "DR FIRASS (Dr. Firas)"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_YOUTUBE_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
@@ -623,10 +606,8 @@
         "platform": "tiktok",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "2079",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/2079",
-          "cachedResultName": "elitecybzcs"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_TIKTOK_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
@@ -757,10 +738,8 @@
         "platform": "linkedin",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "1446",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/1446",
-          "cachedResultName": "Samuel Amalric"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_LINKEDIN_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
@@ -787,19 +766,15 @@
         "platform": "facebook",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "1759",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/1759",
-          "cachedResultName": "Firass Ben"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_FACEBOOK_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
         "facebookPageId": {
           "__rl": true,
-          "mode": "list",
-          "value": "101603614680195",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/1759/subaccounts/101603614680195",
-          "cachedResultName": "Dr. Firas"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_FACEBOOK_PAGE_ID || '' }}"
         },
         "options": {}
       },
@@ -823,10 +798,8 @@
       "parameters": {
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "1687",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/1687",
-          "cachedResultName": "acces.a.vie"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_INSTAGRAM_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
@@ -853,10 +826,8 @@
         "platform": "threads",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "2280",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/2280",
-          "cachedResultName": "doc.firass"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_THREADS_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
@@ -883,10 +854,8 @@
         "platform": "bluesky",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "6012",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/6012",
-          "cachedResultName": "formationinternet.bsky.social"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_BLUESKY_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
@@ -913,17 +882,15 @@
         "platform": "pinterest",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "363",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/363",
-          "cachedResultName": "formationinternet2022"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_PINTEREST_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",
         "pinterestBoardId": {
           "__rl": true,
           "mode": "id",
-          "value": "1146658823815436667"
+          "value": "={{ $env.BLOTATO_PINTEREST_BOARD_ID || '' }}"
         },
         "options": {}
       },
@@ -948,10 +915,8 @@
         "platform": "twitter",
         "accountId": {
           "__rl": true,
-          "mode": "list",
-          "value": "1289",
-          "cachedResultUrl": "https://backend.blotato.com/v2/accounts/1289",
-          "cachedResultName": "Docteur_Firas"
+          "mode": "id",
+          "value": "={{ $env.BLOTATO_TWITTER_ACCOUNT_ID || '' }}"
         },
         "postContentText": "={{ $('Save to Google Sheets').item.json.CAPTION }}",
         "postContentMediaUrls": "={{ $json.url }}",

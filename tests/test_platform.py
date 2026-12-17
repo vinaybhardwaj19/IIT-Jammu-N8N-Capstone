@@ -1217,6 +1217,67 @@ def test_phase2_email_bleach_sanitization():
     assert 'href="https://salesflow.ai"' in cleaned
 
 
+def test_phase3_n8n_workflows_hardened():
+    """Verify all 21 n8n JSONs parse cleanly, validate edges, and enforce Phase 3 security controls."""
+    import glob
+    import re
+
+    wf_paths = sorted(
+        glob.glob(os.path.join(PROJECT_ROOT, "Tab1_SalesFlow_N8N", "workflows", "*.json"))
+        + glob.glob(os.path.join(PROJECT_ROOT, "Tab1_SalesFlow_N8N", "cloud_workflows", "*.json"))
+        + glob.glob(os.path.join(PROJECT_ROOT, "industry_level_workflows", "*.json"))
+    )
+    assert len(wf_paths) == 21
+
+    for path in wf_paths:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        data = json.loads(raw)
+        node_names = {n["name"] for n in data["nodes"]}
+        for outputs in data.get("connections", {}).values():
+            for branches in outputs.values():
+                for branch in branches:
+                    for edge in branch:
+                        assert edge["node"] in node_names, f"Broken edge {edge} in {path}"
+
+        # No unauthenticated webhooks
+        for n in data["nodes"]:
+            if n["type"] == "n8n-nodes-base.webhook":
+                auth = n.get("parameters", {}).get("authentication")
+                assert auth and auth != "none", f"Unauthenticated webhook in {path}: {n['name']}"
+
+        # No forbidden leaked endpoints, secrets, or personal IDs
+        for forbidden in (
+            "exildraw.com", "tmpfiles.org", "file.io", "YOUR_API_HERE",
+            "6163095869", "8796980133", "DR FIRASS", "4ebf6cf8-", "vinaybhardwaj3230",
+        ):
+            assert forbidden not in raw, f"Forbidden literal '{forbidden}' found in {path}"
+        assert not re.search(r"sk_[A-Za-z0-9]{20,}", raw), f"Hardcoded ElevenLabs key in {path}"
+
+    # Specific guarantees on 03, 04, 07, cloud_workflows
+    with open(os.path.join(PROJECT_ROOT, "industry_level_workflows", "03_whatsapp_ai_customer_support_bot.json"), "r", encoding="utf-8") as f:
+        wa = f.read()
+    assert "X-Hub-Signature-256" in wa
+
+    with open(os.path.join(PROJECT_ROOT, "industry_level_workflows", "04_jarvis_mcp_productivity_agent.json"), "r", encoding="utf-8") as f:
+        mcp = json.load(f)
+    mcp_triggers = [n for n in mcp["nodes"] if n["type"] == "@n8n/n8n-nodes-langchain.mcpTrigger"]
+    assert len(mcp_triggers) == 5
+    for n in mcp_triggers:
+        assert n.get("parameters", {}).get("authentication") == "bearerAuth"
+
+    with open(os.path.join(PROJECT_ROOT, "industry_level_workflows", "07_n8n_technical_support_forum_bot.json"), "r", encoding="utf-8") as f:
+        forum_raw = f.read()
+        forum = json.loads(forum_raw)
+    assert r"^https://(www\.reddit\.com|community\.n8n\.io)/" in forum_raw or r"^https://(www\\.reddit\\.com|community\\.n8n\\.io)/" in forum_raw
+    tg_out = forum["connections"]["Telegram Trigger - User Message"]["main"][0]
+    assert tg_out[0]["node"] == "Telegram From ID Allowlist"
+
+    for cwf in glob.glob(os.path.join(PROJECT_ROOT, "Tab1_SalesFlow_N8N", "cloud_workflows", "*.json")):
+        with open(cwf, "r", encoding="utf-8") as f:
+            assert "X-Webhook-Secret" in f.read(), f"Missing X-Webhook-Secret in {cwf}"
+
+
 
 
 

@@ -6,7 +6,7 @@
     {
       "parameters": {},
       "id": "wf02-node-manual",
-      "name": "When clicking \u2018Test workflow\u2019",
+      "name": "When clicking ‘Test workflow’",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
@@ -31,7 +31,7 @@
         "path": "wf02-qualify-lead",
         "responseMode": "responseNode",
         "options": {},
-        "authentication": "none"
+        "authentication": "headerAuth"
       },
       "id": "webhook-node-002",
       "name": "Webhook: Lead Qualification Request",
@@ -40,7 +40,13 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SALESFLOW_WEBHOOK_HEADER_AUTH",
+          "name": "SalesFlow Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -167,7 +173,7 @@
     }
   ],
   "connections": {
-    "When clicking \u2018Test workflow\u2019": {
+    "When clicking ‘Test workflow’": {
       "main": [
         [
           {

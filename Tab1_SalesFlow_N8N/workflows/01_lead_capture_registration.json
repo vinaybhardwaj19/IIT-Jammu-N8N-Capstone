@@ -6,7 +6,7 @@
     {
       "parameters": {},
       "id": "wf01-node-manual",
-      "name": "When clicking \u2018Test workflow\u2019",
+      "name": "When clicking ‘Test workflow’",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
@@ -31,7 +31,7 @@
         "path": "wf01-capture-lead",
         "responseMode": "responseNode",
         "options": {},
-        "authentication": "none"
+        "authentication": "headerAuth"
       },
       "id": "webhook-node-001",
       "name": "Webhook: New Lead",
@@ -40,7 +40,13 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SALESFLOW_WEBHOOK_HEADER_AUTH",
+          "name": "SalesFlow Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -161,7 +167,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Real-time Slack Channel Notification for High Priority Lead\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    slack_alert_sent: true,\n    slack_channel: '#deals-hot-inbound',\n    alert_message: `\ud83d\udea8 *HOT LEAD INGESTED* \u2014 ${lead.company} (${lead.contact_name}) scored ${lead.ai_score}/100. Budget: ${lead.budget}. Immediate AE routing initiated.`\n  }\n}];"
+        "jsCode": "// Real-time Slack Channel Notification for High Priority Lead\nconst lead = $input.item.json;\nreturn [{\n  json: {\n    ...lead,\n    slack_alert_sent: true,\n    slack_channel: '#deals-hot-inbound',\n    alert_message: `🚨 *HOT LEAD INGESTED* — ${lead.company} (${lead.contact_name}) scored ${lead.ai_score}/100. Budget: ${lead.budget}. Immediate AE routing initiated.`\n  }\n}];"
       },
       "id": "slack-node-001",
       "name": "Slack: Hot Lead Alert",
@@ -202,7 +208,7 @@
     }
   ],
   "connections": {
-    "When clicking \u2018Test workflow\u2019": {
+    "When clicking ‘Test workflow’": {
       "main": [
         [
           {

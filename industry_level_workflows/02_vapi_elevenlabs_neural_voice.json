@@ -4,7 +4,8 @@
     {
       "parameters": {
         "path": "vapi-elevenlabs-voice",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "w12-webhook",
       "name": "Voice Gen Webhook",
@@ -14,7 +15,13 @@
         112,
         304
       ],
-      "webhookId": "5c6b9414-ab4a-4134-bdc6-91d4783c358d"
+      "webhookId": "5c6b9414-ab4a-4134-bdc6-91d4783c358d",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VAPI_WEBHOOK_HEADER_AUTH",
+          "name": "Vapi Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -33,7 +40,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "w12-tts",
       "name": "ElevenLabs TTS",
@@ -42,12 +51,18 @@
       "position": [
         304,
         304
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ELEVENLABS_HEADER_AUTH",
+          "name": "ElevenLabs API Key Auth"
+        }
+      }
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "https://file.io",
+        "url": "={{ $env.PRIVATE_SIGNED_STORAGE_UPLOAD_URL || 'https://storage.internal.example.com/signed-upload' }}",
         "sendBody": true,
         "bodyParameters": {
           "parameters": [
@@ -57,16 +72,24 @@
             }
           ]
         },
-        "options": {}
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "w12-upload",
-      "name": "Upload to Audio Host",
+      "name": "Upload to Private Signed Storage",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
       "position": [
         512,
         304
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PRIVATE_STORAGE_AUTH",
+          "name": "Private Storage Signed Upload Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -81,7 +104,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "w12-vapi-update",
       "name": "Update Vapi Assistant",
@@ -90,7 +115,13 @@
       "position": [
         704,
         304
-      ]
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VAPI_API_AUTH",
+          "name": "Vapi Bearer Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -127,11 +158,11 @@
         }
       }
     ],
-    "Upload to Audio Host": [
+    "Upload to Private Signed Storage": [
       {
         "json": {
           "success": true,
-          "link": "https://file.io/mock_audio.mp3"
+          "link": "https://storage.internal.example.com/signed/mock_audio.mp3"
         }
       }
     ],
@@ -173,18 +204,7 @@
       "main": [
         [
           {
-            "node": "Upload to Audio Host",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Upload to Audio Host": {
-      "main": [
-        [
-          {
-            "node": "Update Vapi Assistant",
+            "node": "Upload to Private Signed Storage",
             "type": "main",
             "index": 0
           }
@@ -196,6 +216,17 @@
         [
           {
             "node": "Respond with Voice URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Private Signed Storage": {
+      "main": [
+        [
+          {
+            "node": "Update Vapi Assistant",
             "type": "main",
             "index": 0
           }
