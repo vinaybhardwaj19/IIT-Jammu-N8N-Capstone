@@ -216,10 +216,11 @@ app = FastAPI(
 
 _allowed_origins = _build_allowed_origins()
 _allow_wildcard = ("*" in _allowed_origins) and _allow_insecure_dev() and not _is_production()
+_effective_origins = ["*"] if _allow_wildcard else [o for o in _allowed_origins if o != "*"]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if _allow_wildcard else _allowed_origins,
+    allow_origins=_effective_origins,
     allow_credentials=False if _allow_wildcard else True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -233,14 +234,6 @@ def get_showcase():
 @app.get("/portal", response_class=FileResponse)
 def get_portal():
     return FileResponse(os.path.join(ROOT, "EVALUATION_PORTAL.html"))
-
-@app.get("/report", response_class=FileResponse)
-def get_report():
-    return FileResponse(os.path.join(ROOT, "CAPSTONE_PROJECT_FINAL_REPORT.html"))
-
-@app.get("/resume", response_class=FileResponse)
-def get_resume():
-    return FileResponse(os.path.join(ROOT, "VINAY_BHARDWAJ_RESUME.html"))
 
 @app.get("/explainer", response_class=FileResponse)
 def get_explainer():
@@ -404,19 +397,13 @@ class HITLCreateRequest(BaseModel):
 
 @app.get("/health")
 def health_check():
-    """API health check and Cloud SRE readiness probe (never crashes if primary DB is warming up)."""
+    """Public SRE readiness probe — never exposes DB hostnames or lead counts unauthenticated."""
     db_info = probe_primary_postgres(force=False)
-    total_leads = 0
-    try:
-        conn = get_connection()
-        try:
-            total_leads = conn.cursor().execute("SELECT COUNT(*) FROM leads").fetchone()[0]
-        finally:
-            conn.close()
-    except Exception:
-        pass
     smtp = get_smtp_status()
     is_reconnecting = db_info.get("status") == "reconnecting"
+    safe_backend = "PostgreSQL" if db_info.get("is_postgres") else (
+        "SQLite WAL (Recovering)" if is_reconnecting else "SQLite WAL"
+    )
     return {
         "status": "degraded" if is_reconnecting else "healthy",
         "timestamp": datetime.now().isoformat(),
@@ -426,14 +413,12 @@ def health_check():
         "openai_api_key_configured": bool(OPENAI_API_KEY),
         "abstract_api_configured": bool((os.getenv("ABSTRACT_API_KEY") or os.getenv("ABSTRACT_EMAIL_API_KEY") or "").strip()),
         "agents": ["research", "qualify", "email", "evaluator", "objection", "crm", "meeting", "health"],
-        "database": db_info["target"],
-        "database_backend": db_info["backend"],
+        "database_backend": safe_backend,
         "database_status": db_info.get("status", "unknown"),
         "database_fallback_active": is_reconnecting,
         "retry_in_sec": db_info.get("retry_in_sec", 0),
-        "database_error": db_info.get("pg_error", ""),
+        "database_error": db_info.get("pg_error", "") if is_reconnecting else "",
         "sqlite_wal_mode": not db_info["is_postgres"],
-        "total_leads": total_leads,
         "email_transport": smtp.get("transport", "sandbox"),
         "smtp": smtp.get("status"),
         "version": "2.2.0"

@@ -11,7 +11,16 @@ salesai.db
 *.db-shm
 *.db-wal
 *.sqlite
-*.sqlite3
+*.sqlite*
+
+# Personal Resumes & Temp Debug Artifacts
+VINAY_BHARDWAJ_RESUME.*
+Vinay_Bhardwaj_Resume.*
+*_debug.png
+project-debug.png
+project-check.png
+project-overview*.png
+report_temp*.html
 
 # Gradio Cache & Temp State
 .gradio/

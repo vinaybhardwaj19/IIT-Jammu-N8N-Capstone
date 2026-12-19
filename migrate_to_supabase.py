@@ -112,15 +112,19 @@ def migrate() -> int:
             ("meetings", ["lead_id", "title", "scheduled_at", "duration_minutes", "meeting_link", "status", "notes", "created_at"]),
             ("objections", ["lead_id", "objection_text", "objection_type", "rebuttal_used", "outcome", "logged_at"]),
         ]
+        allowed_schema = {tbl: frozenset(col_list) for tbl, col_list in child_specs}
         for table, cols in child_specs:
+            if table not in allowed_schema or any(c not in allowed_schema[table] for c in cols):
+                raise ValueError(f"Disallowed table or column identifier in migration spec: {table}")
+            col_sql = ", ".join(cols)
             pg_cur.execute(f"SELECT COUNT(*) FROM {table}")
             existing_cnt = pg_cur.fetchone()[0]
-            rows = [tuple(r) for r in sqlite_conn.execute(f"SELECT {', '.join(cols)} FROM {table}").fetchall() if r[0] in valid_lead_ids]
+            rows = [tuple(r) for r in sqlite_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall() if r[0] in valid_lead_ids]
             if existing_cnt > 0 or not rows:
                 print(f"[{table}] skipped (existing_pg={existing_cnt}, local={len(rows)})")
                 continue
             placeholders = ", ".join(["%s"] * len(cols))
-            sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})"
+            sql = f"INSERT INTO {table} ({col_sql}) VALUES ({placeholders})"
             for r in rows:
                 pg_cur.execute(sql, r)
             pg_conn.commit()

@@ -31,7 +31,7 @@ jobs:
 
       - name: Run Smoke Verification Script
         run: |
-          python test_import.py
+          python tests/test_all_imports.py
 
       - name: Run Full Pytest Suite
         run: |

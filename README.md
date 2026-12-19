@@ -1,180 +1,117 @@
----
-title: SalesFlow n8n — IIT Jammu Capstone '26
-emoji: 🚀
-colorFrom: blue
-colorTo: green
-sdk: docker
-app_port: 7860
-pinned: false
----
+# SalesFlow AI & SalesAI SDR — Multi-Agent B2B Sales Automation
 
-# 🚀 SalesFlow n8n & SalesAI SDR — Cloud Multi-Agent Sales Automation
-### IIT Jammu Summer School 2026 | Capstone Project | Vinay Bhardwaj
+**IIT Jammu Summer School 2026 | Capstone Submission | Vinay Bhardwaj**
+
+Live Production Deployment: **https://salesflow-iit-jammu.onrender.com/**
+- Primary UI (`/` and `/stitch`): **Google Stitch Graphite & Emerald Revenue Workbench** (~151 KB lean HTML/Tailwind client wired to live FastAPI routes)
+- Classic Dashboard (`/classic`): Gradio 6 multi-tab workbench
+- API Reference (`/docs`): FastAPI OpenAPI / Swagger UI
+- Health Probe (`/health`): Public SRE readiness endpoint (redacts DB hostnames & lead counts)
 
 ---
 
-## ⚠️ Entry Point & Repository Layout
+## Capstone Tracks Covered
 
-> **Run everything from the repository root (`python main.py`)** — `salesai-sdr/main.py` is a thin compatibility wrapper that forwards directly to root [`main.py`](main.py).
+### 1. Assignment 4 — n8n AI CRM & Sales Automation (`Tab1_SalesFlow_N8N/`)
+- **6 Core Workflows (`WF-01` – `WF-06`):** **72 functional nodes** total (exceeds the 20–25 node assignment target and expanded from the initial 50-node baseline):
+  | Workflow | File | Nodes | Trigger / Purpose |
+  |---|---|---:|---|
+  | `WF-01` | `01_lead_capture_registration.json` | 12 | Lead capture, validation, deduplication & CRM commit |
+  | `WF-02` | `02_ai_lead_scoring_qualification.json` | 11 | BANT scoring & win probability routing |
+  | `WF-03` | `03_sales_rep_assignment_crm.json` | 11 | Territory routing & CRM stage update |
+  | `WF-04` | `04_automated_followup_meeting_scheduler.json` | 13 | Automated follow-ups & meeting scheduling |
+  | `WF-05` | `05_proposal_generation_human_approval.json` | 14 | Proposal drafting & Human-in-the-Loop (HITL) approval gate |
+  | `WF-06` | `06_sales_dashboard_analytics_report.json` | 11 | Pipeline dashboard & weekly analytics report |
+- **3 Cloud-Ready Workflows:** `Tab1_SalesFlow_N8N/cloud_workflows/` (header-auth hardened webhook callers)
+- **12 Extended Industry Workflows:** `industry_level_workflows/` (voice, WhatsApp HMAC, MCP, Sheets, Telegram/Reddit allowlists, video pipelines — zero hardcoded API keys)
+- **Runtime Note (n8n JSONs vs Live Python Backend):** The core `WF-01`–`WF-06` JSON exports store deterministic n8n nodes (including `AI: Generate Sales Proposal` code template in `WF-05`) and require n8n Credential Store bindings when imported into a self-hosted n8n instance. All live AI inference on Render runs in Python via the **OpenAI Agents SDK** + **Groq (`openai/gpt-oss-120b`)**, executed locally through `workflow_node_engine.py` or `/api/workflows/run`.
+
+### 2. Project 2 — AI Sales Development Representative (`Tab2_SalesAI_Agents/`)
+- **OpenAI Agents SDK Runtime (`sdk_runtime.py`):** 8 specialized agents running **`openai/gpt-oss-120b`** via Groq (with deterministic high-load fallback when provider quotas saturate):
+  1. `research` (`ProspectResearchAgent`) — Live web, DNS/MX, Wikipedia, HackerNews enrichment
+  2. `qualify` (`LeadQualificationAgent`) — 100-point BANT qualification & ICP scoring
+  3. `email` (`EmailWriterAgent`) — Personalized cold email & 5-touch cadence generation
+  4. `evaluator` (`OutreachEvaluatorAgent`) — 8-point copy rubric & recursive loop critique
+  5. `objection` (`ObjectionHandlerAgent`) — Objection handling & roleplay coaching
+  6. `crm` (`CRMManagerAgent`) — PostgreSQL / SQLite WAL CRUD, Kanban & forecasting
+  7. `meeting` (`MeetingCoordinatorAgent`) — Discovery agendas & timezone-aware scheduling
+  8. `health` (`DealHealthAgent`) — Pipeline slippage & deal-health sentinel
 
 ---
 
-## 🏗️ Project Architecture
+## Production Stack & Security Posture
 
+- **Hosting:** Render Docker Web Service (`Dockerfile` running non-root `USER appuser`, `render.yaml`, `Procfile`)
+- **Database:** **Supabase PostgreSQL** (`psycopg2.pool.ThreadedConnectionPool`) with automatic SRE circuit breaker & local **SQLite WAL** fallback (`sync_sqlite_fallback_to_postgres()` on recovery)
+- **Outbound Email Relay:** **Gmail Apps Script HTTPS Web App** (bypasses cloud outbound SMTP blocks) with strict JSON `{ ok: true }` delivery confirmation + persistent HMAC-signed `/unsubscribe` Do-Not-Contact enforcement
+- **Authentication (Fail-Closed):** All `/api/*` endpoints return **`HTTP 401`** without a valid `API_AUTH_TOKEN` (`X-API-Key` or `Authorization: Bearer`), returning `503` if secrets are missing in production. `/webhook/n8n` enforces `WEBHOOK_HMAC_SECRET` / `X-Hub-Signature-256`. HITL approvals enforce `HITL_ADMIN_PIN`.
+- **CORS & Input Hardening:** Explicit origin allow-list (wildcard `*` disabled in production), `html.escape()` across UI renderers, `bleach` HTML sanitization in email dispatch, SSRF private-IP/metadata blocking, and persistent DB-backed sliding-window rate limiting (`429`).
+
+---
+
+## Architecture & Workflow Diagrams
+
+All clean diagrams live under [`docs/diagrams/`](docs/diagrams/):
+
+| Architecture | Database Design |
+|---|---|
+| ![SalesFlow Architecture](docs/diagrams/salesflow_architecture_evidence.png) | ![SalesFlow DB Design](docs/diagrams/salesflow_database_design.png) |
+| ![SalesAI Architecture](docs/diagrams/salesai_architecture_evidence.png) | ![SalesAI DB Design](docs/diagrams/salesai_database_design.png) |
+
+Workflow diagrams:
+- [WF-01 Lead Capture](docs/diagrams/01_lead_capture_registration_diagram.png)
+- [WF-02 Lead Scoring & Qualification](docs/diagrams/02_ai_lead_scoring_qualification_diagram.png)
+- [WF-03 Sales Rep Assignment](docs/diagrams/03_sales_rep_assignment_crm_diagram.png)
+- [WF-04 Follow-ups & Scheduler](docs/diagrams/04_automated_followup_meeting_scheduler_diagram.png)
+- [WF-05 Proposal & HITL Approval](docs/diagrams/05_proposal_generation_human_approval_diagram.png)
+- [WF-06 Dashboard & Analytics](docs/diagrams/06_sales_dashboard_analytics_report_diagram.png)
+
+---
+
+## Repository Structure
+
+```text
+IIT-Jammu-N8N-Capstone/
+├── app.py                        # Production entrypoint (Stitch UI at /, Gradio at /classic, FastAPI /api/*)
+├── api_server.py                 # FastAPI REST API, fail-closed auth, HITL, webhooks, /health
+├── STITCH_PORTAL.html            # Live-wired Google Stitch Graphite & Emerald workbench (/)
+├── gradio_app.py                 # Gradio 6 Classic multi-tab workbench (/classic)
+├── main.py                       # CLI orchestrator & interactive sales copilot
+├── launch.py                     # Local multi-service launcher
+├── workflow_node_engine.py       # Deterministic/AI WF-01..WF-06 node runner
+├── migrate_to_supabase.py        # Idempotent SQLite -> Supabase PostgreSQL migration script
+├── Dockerfile / render.yaml      # Non-root container & Render deployment specification
+├── requirements.txt / runtime.txt
+├── Tab1_SalesFlow_N8N/           # 6 core n8n workflows (72 nodes), 3 cloud workflows, SQL schema & docs
+├── Tab2_SalesAI_Agents/          # OpenAI Agents SDK runtime, 8 agents, CRM/Email/RAG/RevOps tools
+├── industry_level_workflows/     # 12 hardened extended industry n8n workflows
+├── docs/diagrams/                # Architecture, DB design & WF-01..WF-06 diagrams
+├── screenshots/                  # Verified UI & workflow execution screenshots
+├── submission/                   # Final internship report + verified PPT pair in submission/verified/
+└── tests/                        # Pytest suite (48 unit/security/integration tests) & import check
 ```
-IIT PROJECT 1/
-├── main.py                      ← ✅ PRIMARY ENTRY POINT (Gradio 7860 + FastAPI 8000)
-├── launch.py                    ← Service launcher & quick health diagnostics
-├── gradio_app.py                ← Interactive Multi-Tab Gradio Web Dashboard (port 7860)
-├── api_server.py                ← FastAPI REST API + N8N & HITL endpoints (port 8000)
-├── workflow_node_engine.py      ← Deterministic/AI node-by-node N8N execution engine
-├── Tab2_SalesAI_Agents/         ← Multi-Agent Core (7 specialists, RAG, CRM SQLite, Loop Engine)
-│   ├── main.py                  ← CLI Orchestrator & Demo Leads
-│   └── src/
-│       ├── salesai_agents/      ← Research, Qualify, Email, Meeting, Objection, CRM, DealHealth, Evaluator, LoopEngine
-│       └── tools/               ← SQLite CRM + HITL DB, Web Research, Email SMTP, RAG Battlecards, RevOps Kanban
-├── Tab1_SalesFlow_N8N/          ← 6 Core N8N JSON Workflows (72 nodes total)
-├── industry_level_workflows/    ← 12 Extended Industry N8N JSON Workflows
-├── salesai-sdr/                 ← Compatibility wrapper package forwarding to root main.py
-└── tests/                       ← Automated pytest unit & integration suite
-```
 
 ---
 
-## ⚡ Quick Start
+## Quick Start (Local)
 
-### 1. Install Dependencies
 ```bash
-pip install -r requirements.txt
+# 1. Install dependencies
+python -m pip install -r requirements.txt
+
+# 2. Configure local environment (never commit .env)
+cp .env.example .env
+
+# 3. Run verification tests
+python tests/test_all_imports.py
+python -m pytest tests/test_platform.py tests/test_loop_engineering.py -v
+
+# 4. Launch unified server (Stitch UI at /, Gradio at /classic, API docs at /docs)
+python app.py
 ```
 
-### 2. Configure Environment Variables
-Copy `.env.example` to `.env` and fill in your credentials:
-```env
-AI_PROVIDER=gemini
-GEMINI_API_KEY=your_gemini_api_key_here
-ENVIRONMENT=development
-
-# Optional API & Webhook Security (required when ENVIRONMENT=production)
-API_AUTH_TOKEN=your_hitl_api_token
-WEBHOOK_HMAC_SECRET=your_webhook_secret
-ALLOWED_ORIGINS=http://localhost:7860,http://localhost:8000
-
-# Optional: For live email dispatch after Human Approval Gate
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=your_email@gmail.com
-SMTP_PASSWORD=your_app_password
-```
-
-### 3. Run All 4 Capstone Demonstration Scenarios
-```bash
-python main.py --demo
-```
-This runs all 4 IIT required scenarios:
-- Scenario 1: Full Multi-Agent SDR Pipeline (`Research → Qualify → Email → Meeting → CRM`)
-- Scenario 2: Multi-Turn Conversational Memory (`ObjectionHandlerAgent`)
-- Scenario 3: Closed-Loop Copy Optimization (`Plan → Act → Evaluate → Refine`)
-- Scenario 4: Human-in-the-Loop Approval Gate (Approve vs Reject)
-
-### 4. Launch Web Dashboard & REST API
-```bash
-python main.py
-# Gradio Web Dashboard : http://127.0.0.1:7860
-# FastAPI REST API     : http://127.0.0.1:8000
-# Swagger API Docs     : http://127.0.0.1:8000/docs
-```
-
-### 5. Interactive CLI Mode
-```bash
-python main.py --cli
-```
-
-### 6. Run Full Test Suite
-```bash
-python main.py --test
-# or directly:
-pytest tests -v
-```
-
-### 7. Zero-Localhost Cloud Deployment (HF Spaces + Railway + Supabase + n8n Cloud)
-- **Hugging Face Spaces (Unified Gradio + FastAPI via Docker):** Create a Docker Space, add Secrets from [`.env.cloud.example`](.env.cloud.example), and push `main` (`app.py` serves UI at `/`, API at `/api/*`, docs at `/docs`, health at `/health`).
-- **Railway / Render:** Deploy directly with [`railway.toml`](railway.toml) or [`render.yaml`](render.yaml).
-- **Supabase PostgreSQL:** Set `DATABASE_URL` and run `python migrate_to_supabase.py` to create schema and migrate existing CRM records (falls back cleanly to SQLite WAL when `DATABASE_URL` is unset).
-- **n8n Cloud Workflows:** Import [`Tab1_SalesFlow_N8N/cloud_workflows/`](Tab1_SalesFlow_N8N/cloud_workflows/) (WF-01 Capture + Verify + Email, WF-02 BANT Score + 422 Gate, WF-03 Daily Digest at 09:00 IST) and set `SALESFLOW_API_URL` in n8n env.
-- **Real Lead Verification & Email:** Configure `ABSTRACT_API_KEY` (Email + Phone), `SENDGRID_API_KEY` (or Gmail App Password `SMTP_*`), and `ADMIN_EMAIL`.
-
-```
-Gradio UI (HF Spaces) ──► 4-Layer Verify (Syntax + 200+ Blocklist + Abstract + Phone + DNS/MX + Live Web)
-                                │
-                 ┌──────────────┴──────────────┐
-           Score < 60 / Fake               Verified Lead
-           HTTP 422 REJECTED          AI BANT (Groq/Gemini)
-                                               │
-                                      n8n Cloud Webhooks
-                                     ┌─────────┴─────────┐
-                            Supabase PostgreSQL     SendGrid Real Email + Admin Alert
-```
-
----
-
-## 🤖 6-Agent Swarm Architecture
-
-```
-SDROrchestratorAgent
-       │
-       ▼ HANDOFF
-ProspectResearchAgent (WebResearchTool)
-       │
-       ▼ HANDOFF
-CompanyIntelligenceAgent (CompanyIntelligenceTool)
-       │
-       ▼ HANDOFF
-LeadQualificationAgent (BANT Scoring, Pydantic Output)
-       │
-       ▼ HANDOFF
-EmailWriterAgent (EmailTool, A/B Testing, HTML)
-       │
-       ▼ HANDOFF
-OutreachEvaluatorAgent (8-point Reflection Rubric)
-       │
-       ▼ [HUMAN APPROVAL GATE] ← HOT leads require human sign-off
-MeetingCoordinatorAgent (CalendarTool)
-       │
-       ▼ HANDOFF
-CRMManagerAgent (CRMTool + DatabaseTool → SQLite)
-```
-
-**AI Provider:** Google Gemini 2.5 Flash (primary) | Groq LLaMA-3.1-70b (fallback)  
-**Verified Mode:** LIVE_AGENT_EXECUTION ✅
-
----
-
-## 📋 IIT Capstone Rubric Coverage
-
-| Criterion | Implementation | Status |
-|-----------|---------------|--------|
-| Multi-Agent Swarm | 6 specialized agents with explicit handoff chain | ✅ |
-| Tool Calling | 6 tools (WebResearch, Email, Calendar, CRM, DB, Company Intel) | ✅ |
-| Structured Output | Pydantic models for all agent outputs | ✅ |
-| Multi-Turn Memory | SQLiteSession persist/load across turns | ✅ |
-| Human-in-the-Loop | Approval gate before external email dispatch | ✅ |
-| Plan→Act→Evaluate | Outreach Evaluator reflection loop | ✅ |
-| Failure Recovery | Bounded retry + graceful degradation | ✅ |
-| Real Database | SQLite CRM with full audit trail | ✅ |
-| REST API | FastAPI with /docs swagger | ✅ |
-| Unit Tests | Automated `pytest tests -v` platform, loop & security suite | ✅ |
-
----
-
-## 📦 Submission Contents
-
-- `main.py` / `gradio_app.py` / `api_server.py` — Unified Gradio + FastAPI platform
-- `Tab2_SalesAI_Agents/` — Multi-agent SDR system, loop engine, RAG, and SQLite CRM
-- `Tab1_SalesFlow_N8N/` — 6 N8N automation workflow JSON files (72 nodes)
-- `tests/` — Automated pytest unit & integration tests
-- `Vinay_Bhardwaj_IIT_Jammu_Final_Report.pdf` — Project report
-
----
-
-*Candidate: Vinay Bhardwaj | IIT Summer School 2026 | Contact: via email on file*
+### Final Submission Deliverables
+- **Internship Report:** [`submission/IIT_Jammu_Summer_School_2026_Final_Internship_Report.docx`](submission/IIT_Jammu_Summer_School_2026_Final_Internship_Report.docx)
+- **Reviewed n8n Deck (Assignment 4):** [`submission/verified/Presentation_N8N_Assignment4_SalesFlow_Reviewed_Final.pptx`](submission/verified/Presentation_N8N_Assignment4_SalesFlow_Reviewed_Final.pptx)
+- **Reviewed AI Agents Deck (Project 2):** [`submission/verified/Presentation_AIAgents_Assignment2_SalesAI_SDR_Reviewed_Final.pptx`](submission/verified/Presentation_AIAgents_Assignment2_SalesAI_SDR_Reviewed_Final.pptx)
+- **Requirements Checklist:** [`submission/ASSIGNMENT_REQUIREMENTS_CHECKLIST.md`](submission/ASSIGNMENT_REQUIREMENTS_CHECKLIST.md)

@@ -1,1 +1,0 @@
-# SalesAI SDR Package

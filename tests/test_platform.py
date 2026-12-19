@@ -1461,8 +1461,12 @@ def test_sre_graceful_db_fallback_and_auto_recovery(monkeypatch):
 
         r3 = client.get("/health")
         assert r3.status_code == 200
-        assert r3.json()["status"] == "healthy"
-        assert r3.json()["database_backend"] == "Supabase PostgreSQL"
+        b3 = r3.json()
+        assert b3["status"] == "healthy"
+        assert b3["database_backend"] == "PostgreSQL"
+        assert b3["database_status"] == "connected"
+        assert "database" not in b3
+        assert "total_leads" not in b3
     finally:
         crm_module._PG_POOLS.clear()
         crm_module._mark_pg_healthy()

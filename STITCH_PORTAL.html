@@ -1310,8 +1310,8 @@
       document.getElementById('header-db-text').textContent = isFallback ? 'SQLite Fallback' : (h.database_backend || 'DB Ready');
       document.getElementById('header-db-dot').className = isFallback ? 'w-1.5 h-1.5 rounded-full bg-warning' : 'w-1.5 h-1.5 rounded-full bg-inverse-primary';
 
-      document.getElementById('kpi-leads').textContent = h.total_leads ?? '—';
-      document.getElementById('infra-db-sub').textContent = `${h.database_backend || 'Database'} · ${h.database || ''}`;
+      if (typeof h.total_leads === 'number') document.getElementById('kpi-leads').textContent = h.total_leads;
+      document.getElementById('infra-db-sub').textContent = `${h.database_backend || 'Database'} · ${h.database_status || 'unknown'}`;
       document.getElementById('infra-db-badge').textContent = isFallback ? 'Recovering' : 'Connected';
       document.getElementById('infra-ai-sub').textContent = `${h.ai_provider || 'ai'} · ${h.agent_model || ''}`;
       document.getElementById('infra-email-sub').textContent = h.smtp || h.email_transport || 'sandbox';
@@ -1319,7 +1319,7 @@
 
       document.getElementById('sentinel-db-badge').textContent = isFallback ? 'SQLite Fallback' : 'Postgres Active';
       document.getElementById('sentinel-db-line1').textContent = `Backend: ${h.database_backend || '—'} (${h.database_status || '—'})`;
-      document.getElementById('sentinel-db-line2').textContent = `Target: ${h.database || 'local'} · Leads: ${h.total_leads ?? 0}`;
+      document.getElementById('sentinel-db-line2').textContent = `Hostname redacted on public /health (unlock session for metrics)`;
       document.getElementById('sentinel-email-badge').textContent = h.email_transport || 'sandbox';
       document.getElementById('sentinel-email-line1').textContent = `Transport: ${h.email_transport || 'sandbox'}`;
       document.getElementById('sentinel-email-line2').textContent = `Status: ${h.smtp || 'Configured'}`;
@@ -1332,7 +1332,7 @@
       } else {
         retryBtn.hidden = true;
         const lockNote = getToken() ? 'Live API session active.' : 'Click <strong>Unlock Operator Session</strong> to sync CRM, HITL, Swarm &amp; RevOps.';
-        bannerMsg.innerHTML = `<span class="w-2 h-2 rounded-full bg-secondary inline-block"></span><span><strong>${esc(h.database_backend || 'System')} Connected</strong> (${esc(h.total_leads ?? 0)} leads · Relay: <code>${esc(h.email_transport)}</code>) — ${lockNote}</span>`;
+        bannerMsg.innerHTML = `<span class="w-2 h-2 rounded-full bg-secondary inline-block"></span><span><strong>${esc(h.database_backend || 'System')} Connected</strong> (Relay: <code>${esc(h.email_transport)}</code>) — ${lockNote}</span>`;
       }
     }
 
